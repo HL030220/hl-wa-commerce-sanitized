@@ -1,0 +1,164 @@
+name: wa-commerce-ai
+
+services:
+  postgres:
+    image: postgres:17.9-bookworm
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-wa_commerce}
+      POSTGRES_USER: ${POSTGRES_USER:-wa_commerce}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:8.10.3-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  commerce:
+    build:
+      context: .
+      dockerfile: docker/commerce.Dockerfile
+    environment:
+      # 随 Compose 启动的 PostgreSQL 仅在项目网络内提供连接，默认未配置 TLS。
+      DATABASE_URL: "postgresql://${POSTGRES_USER:-wa_commerce}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-wa_commerce}?sslmode=disable"
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      COOKIE_SECRET: ${COOKIE_SECRET:?Set COOKIE_SECRET in .env}
+      CHECKOUT_SIGNING_SECRET: ${CHECKOUT_SIGNING_SECRET:?Set CHECKOUT_SIGNING_SECRET in .env}
+      CHECKOUT_PAYMENT_MODE: ${CHECKOUT_PAYMENT_MODE:-demo}
+      STRIPE_API_KEY: ${STRIPE_API_KEY:-}
+      STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_RECONCILE_CRON: ${STRIPE_RECONCILE_CRON:-*/1 * * * *}
+      STRIPE_RECONCILE_LOOKBACK_SECONDS: ${STRIPE_RECONCILE_LOOKBACK_SECONDS:-86400}
+      STRIPE_RECONCILE_GRACE_SECONDS: ${STRIPE_RECONCILE_GRACE_SECONDS:-45}
+      COMMERCE_INTERNAL_TOKEN: ${COMMERCE_INTERNAL_TOKEN:-}
+      WA_INTERNAL_TOKEN: ${WA_INTERNAL_TOKEN:-}
+      WHATSAPP_INTERNAL_URL: ${WHATSAPP_COMPOSE_URL:-}
+      WHATSAPP_BUSINESS_E164: ${WHATSAPP_BUSINESS_E164:-}
+      ADS_WEBHOOK_URL: ${ADS_WEBHOOK_URL:-}
+      ADS_WEBHOOK_SECRET: ${ADS_WEBHOOK_SECRET:-}
+      WA_PROVIDER: ${WA_PROVIDER:-meta_cloud}
+      STORE_CORS: ${STORE_CORS:-http://localhost:3000,http://127.0.0.1:3000}
+      ADMIN_CORS: ${ADMIN_CORS:-http://localhost:9000,http://127.0.0.1:9000}
+      AUTH_CORS: ${AUTH_CORS:-http://localhost:9000,http://127.0.0.1:9000,http://localhost:3000,http://127.0.0.1:3000}
+      HL_LOCAL_HTTP: ${HL_LOCAL_HTTP:-true}
+      STOREFRONT_KEY_FILE: /storefront-key/publishable-key
+      NODE_ENV: production
+      PORT: "9000"
+    volumes:
+      - storefront-key:/storefront-key
+    ports:
+      - "127.0.0.1:9000:9000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9000/health').then(response => { if (!response.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
+      interval: 5s
+      timeout: 4s
+      # 空卷迁移和播种在软件模拟虚拟机上耗时较长，就绪后探测立即生效。
+      start_period: 20m
+      retries: 25
+
+  storefront:
+    build:
+      context: .
+      dockerfile: docker/storefront.Dockerfile
+    environment:
+      HL_BACKEND_URL: http://commerce:9000
+      HL_PUBLISHABLE_KEY: ${HL_PUBLISHABLE_KEY:-}
+      STOREFRONT_KEY_FILE: /storefront-key/publishable-key
+      STOREFRONT_SESSION_SECRET: ${STOREFRONT_SESSION_SECRET:-}
+      ADS_WEBHOOK_URL: ${ADS_WEBHOOK_URL:-}
+      NEXT_PUBLIC_ADS_API_URL: ${NEXT_PUBLIC_ADS_API_URL:-}
+      COOKIE_SECRET: ${COOKIE_SECRET:?Set COOKIE_SECRET in .env}
+      HL_LOCAL_HTTP: ${HL_LOCAL_HTTP:-true}
+      NODE_ENV: production
+      PORT: "3000"
+    volumes:
+      - storefront-key:/storefront-key:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      commerce:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/catalog').then(response => { if (!response.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
+      interval: 10s
+      timeout: 15s
+      start_period: 2m
+      retries: 10
+
+  whatsapp:
+    profiles: ["whatsapp"]
+    build:
+      context: .
+      dockerfile: docker/whatsapp.Dockerfile
+    environment:
+      WA_DATABASE_URL: postgresql://${POSTGRES_USER:-wa_commerce}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-wa_commerce}
+      WA_REDIS_URL: redis://redis:6379
+      COMMERCE_INTERNAL_URL: http://commerce:9000
+      COMMERCE_INTERNAL_TOKEN: ${COMMERCE_INTERNAL_TOKEN:-}
+      WA_INTERNAL_TOKEN: ${WA_INTERNAL_TOKEN:-}
+      WA_ADMIN_OPERATORS_JSON: ${WA_ADMIN_OPERATORS_JSON:-}
+      WA_N8N_WEBHOOK_URL: ${WA_N8N_WEBHOOK_URL:-}
+      WA_N8N_WEBHOOK_TOKEN: ${WA_N8N_WEBHOOK_TOKEN:-}
+      WA_ORDER_MISS_THRESHOLD: ${WA_ORDER_MISS_THRESHOLD:-3}
+      WA_HANDOFF_IDLE_MINUTES: ${WA_HANDOFF_IDLE_MINUTES:-30}
+      WA_RECONCILE_FROM: ${WA_RECONCILE_FROM:-}
+      WA_PROVIDER: ${WA_PROVIDER:-meta_cloud}
+      ADS_WEBHOOK_URL: ${ADS_WEBHOOK_URL:-}
+      WA_META_GRAPH_VERSION: ${WA_META_GRAPH_VERSION:-v26.0}
+      WA_META_APP_SECRET: ${WA_META_APP_SECRET:-}
+      WA_META_VERIFY_TOKEN: ${WA_META_VERIFY_TOKEN:-}
+      WA_META_ACCESS_TOKEN: ${WA_META_ACCESS_TOKEN:-}
+      WA_META_PHONE_NUMBER_ID: ${WA_META_PHONE_NUMBER_ID:-}
+      WA_META_ORDER_TEMPLATE_NAME: ${WA_META_ORDER_TEMPLATE_NAME:-}
+      WA_META_ORDER_TEMPLATE_LANGUAGE: ${WA_META_ORDER_TEMPLATE_LANGUAGE:-}
+      WA_EVOLUTION_URL: ${WA_EVOLUTION_URL:-}
+      WA_EVOLUTION_API_KEY: ${WA_EVOLUTION_API_KEY:-}
+      WA_EVOLUTION_INSTANCE: ${WA_EVOLUTION_INSTANCE:-}
+      WA_EVOLUTION_WEBHOOK_SECRET: ${WA_EVOLUTION_WEBHOOK_SECRET:-}
+      WA_META_WEBHOOK_HOST: 0.0.0.0
+      WA_META_WEBHOOK_PORT: "9010"
+      WA_EVOLUTION_WEBHOOK_HOST: 0.0.0.0
+      WA_EVOLUTION_WEBHOOK_PORT: "9011"
+      WA_INTERNAL_HOST: 0.0.0.0
+      WA_INTERNAL_PORT: "9012"
+    ports:
+      - "127.0.0.1:9010:9010"
+      - "127.0.0.1:9011:9011"
+      - "127.0.0.1:9012:9012"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      commerce:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9012/internal/order-confirmations').then(response => { if (response.status !== 401) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
+      interval: 10s
+      timeout: 15s
+      start_period: 2m
+      retries: 10
+
+volumes:
+  postgres-data:
+  redis-data:
+  storefront-key:

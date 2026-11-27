@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+node_modules/
+.medusa/
+.next/
+.next-*/
+.turbo/
+*.tsbuildinfo
+*.log
+/commerce/.tmp-pub-key-*
+/storefront/next-env.d.ts
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*

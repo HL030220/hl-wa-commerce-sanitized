@@ -1,0 +1,185 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { Pool, PoolClient } from "pg";
+import { lockConversation, type MuteCache } from "./conversations.ts";
+import { transaction } from "./db.ts";
+import type { InboundTextEvent } from "./providers/types.ts";
+import { cancelQueuedAi, enqueueConversationText } from "./queue.ts";
+
+export const handoffText = "You have been connected to a human support agent. Please wait a moment, or leave a message describing your issue. To return to self-service order lookup at any time, reply \"0\" or \"AI\".";
+
+export type InboundRecord = {
+  id: string;
+  conversation_key: string;
+  normalized_payload: InboundTextEvent;
+};
+
+export async function openHandoff(client: PoolClient, record: InboundRecord, reason: string) {
+  const key = record.conversation_key;
+  const { rows: [state] } = await client.query<{ version: string }>(
+    `UPDATE wa_conversations SET version = version + 1, reconcile_mute_at = clock_timestamp(),
+       order_miss_count = 0, last_order_miss_at = NULL
+     WHERE conversation_key = $1 RETURNING version`, [key],
+  );
+  const id = randomUUID();
+  await client.query(
+    `INSERT INTO wa_handoffs (id, conversation_key, status, version, reason, trigger_event_id)
+     VALUES ($1, $2, 'open', $3, $4, $5)`, [id, key, state.version, reason, record.id],
+  );
+  await cancelQueuedAi(client, key, "human_handoff");
+  const event = record.normalized_payload;
+  if (event.senderE164) {
+    await enqueueConversationText(client, {
+      kind: "handoff_confirmation", businessKey: `handoff_confirmation:${id}`, conversationKey: key,
+      provider: event.provider, accountId: event.accountId, recipientE164: event.senderE164, text: handoffText,
+    });
+  }
+}
+
+type Handoff = { id: string; conversation_key: string; status: string; trigger_event_id: string };
+type HandoffAction = { action: "reply"; reason: string; text: string } | { action: "close"; reason: string };
+type Result = { status: number; body: Record<string, unknown> };
+const reject = (status: number, error: string): Result => ({ status, body: { error } });
+const columns = `h.id, h.conversation_key, h.status, h.reason, h.version,
+  h.opened_at, h.closed_at, h.closed_by, e.provider, e.account_id`;
+const closedResult = (id: string): Result => ({ status: 200, body: { id, status: "closed" } });
+
+async function closeHandoff(
+  client: PoolClient, id: string, conversationKey: string, closedBy: string, timeoutEventId?: string,
+) {
+  await client.query(
+    `UPDATE wa_handoffs SET status = 'closed', closed_at = clock_timestamp(), closed_by = $2 WHERE id = $1`,
+    [id, closedBy],
+  );
+  const { rows: [state] } = await client.query<{ version: string }>(
+    `UPDATE wa_conversations c SET version = c.version + 1, reconcile_mute_at = clock_timestamp(),
+       order_miss_count = 0, last_order_miss_at = NULL,
+       last_closed_at = GREATEST(c.last_closed_at, COALESCE(e.received_at - interval '1 microsecond', h.closed_at))
+     FROM wa_handoffs h LEFT JOIN wa_webhook_events e ON e.id = $3
+     WHERE h.id = $2 AND c.conversation_key = $1 RETURNING c.version`,
+    [conversationKey, id, timeoutEventId ?? null],
+  );
+  await cancelQueuedAi(client, conversationKey, "conversation_version_changed");
+  return state.version;
+}
+
+// 调用方持有会话锁。按入库时间计算静默时长，避免 worker 积压让活跃接管提前关闭。
+export async function recoverHandoff(client: PoolClient, event: InboundRecord, command: boolean, idleMinutes: number) {
+  if (!command && idleMinutes === 0) return;
+  const { rows: [handoff] } = await client.query<{ id: string }>(
+    `SELECT h.id FROM wa_handoffs h JOIN wa_webhook_events incoming ON incoming.id = $2
+     WHERE h.conversation_key = $1 AND h.status = 'open' AND h.trigger_event_id < incoming.id
+       AND ($3::boolean OR incoming.received_at >=
+       GREATEST(h.opened_at,
+         (SELECT max(n.created_at) FROM wa_notifications n WHERE n.conversation_key = $1
+            AND n.kind = 'agent_reply' AND n.created_at >= h.opened_at),
+         (SELECT max(e.received_at) FROM wa_webhook_events e WHERE e.conversation_key = $1
+            AND e.type = 'inbound_text' AND e.id < incoming.id))
+       + $4::int * interval '1 minute')`,
+    [event.conversation_key, event.id, command, idleMinutes],
+  );
+  if (!handoff) return;
+  const actor = command ? "customer:self_service" : "system:idle_timeout";
+  const reason = command ? "Customer sent self-resume command" : "Handoff idle timeout elapsed";
+  const version = await closeHandoff(
+    client, handoff.id, event.conversation_key,
+    command ? "customer_self_service" : "system_idle_timeout", command ? undefined : event.id,
+  );
+  await client.query(
+    `INSERT INTO wa_admin_actions (actor_id, action, target_id, idempotency_key, request_fingerprint, reason, result)
+     VALUES ($1, 'handoff_close', $2, $3, $4, $5, $6)`,
+    [actor, handoff.id, `inbound:${event.id}`, createHash("sha256").update(reason).digest("hex"), reason, closedResult(handoff.id)],
+  );
+  return version;
+}
+
+export async function listHandoffs(pool: Pool, status: string, limit: number, offset: number): Promise<Result> {
+  const { rows } = await pool.query(
+    `SELECT ${columns},
+       CASE WHEN e.normalized_payload->>'senderE164' ~ '^[+][1-9][0-9]{6,14}$'
+         THEN left(e.normalized_payload->>'senderE164', 3) || '******' || right(e.normalized_payload->>'senderE164', 4)
+       END AS recipient_hint, latest.preview AS last_message_preview
+     FROM wa_handoffs h JOIN wa_webhook_events e ON e.id = h.trigger_event_id
+     LEFT JOIN LATERAL (
+       SELECT left(normalized_payload->>'text', 60) AS preview FROM wa_webhook_events
+       WHERE conversation_key = h.conversation_key AND type = 'inbound_text' ORDER BY id DESC LIMIT 1
+     ) latest ON true
+     WHERE ($1 = 'all' OR h.status = $1) ORDER BY h.opened_at DESC, h.id DESC LIMIT $2 OFFSET $3`, [status, limit, offset],
+  );
+  return { status: 200, body: { handoffs: rows } };
+}
+
+export async function getHandoff(pool: Pool, id: string, limit: number, offset: number): Promise<Result> {
+  return transaction(pool, async (client) => {
+    await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const { rows: [handoff] } = await client.query<Handoff>(
+      `SELECT ${columns} FROM wa_handoffs h JOIN wa_webhook_events e ON e.id = h.trigger_event_id WHERE h.id = $1`, [id],
+    );
+    if (!handoff) return reject(404, "Handoff not found");
+    const { rows: messages } = await client.query(
+      `SELECT * FROM (
+         SELECT 'inbound' AS direction, id::text, type AS kind, normalized_payload->>'text' AS text,
+           status, NULL::text AS last_error_code, received_at AS at
+         FROM wa_webhook_events WHERE conversation_key = $1 AND type = 'inbound_text'
+         UNION ALL
+         SELECT 'outbound', id::text, kind, payload->>'text', status, last_error_code, created_at
+         FROM wa_notifications WHERE conversation_key = $1
+       ) messages ORDER BY at DESC, direction, id DESC LIMIT $2 OFFSET $3`, [handoff.conversation_key, limit, offset],
+    );
+    const { rows: audit } = await client.query(
+      `SELECT actor_id, action, reason, result, created_at FROM wa_admin_actions
+       WHERE target_id = $1 AND action IN ('handoff_reply', 'handoff_close') ORDER BY created_at, actor_id, idempotency_key`, [id],
+    );
+    return { status: 200, body: { ...handoff, messages, audit } };
+  });
+}
+
+export async function applyHandoffAction(pool: Pool, mute: MuteCache, id: string, actorId: string, key: string, input: HandoffAction) {
+  const action = `handoff_${input.action}`;
+  const fingerprint = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+  const committed = await transaction(pool, async (client) => {
+    const { rows: [target] } = await client.query<Handoff>("SELECT conversation_key FROM wa_handoffs WHERE id = $1", [id]);
+    if (!target) return { result: reject(404, "Handoff not found") };
+    const conversationKey = target.conversation_key;
+    await lockConversation(client, conversationKey);
+    const { rows: [handoff] } = await client.query<Handoff>("SELECT * FROM wa_handoffs WHERE id = $1", [id]);
+    const scope = [actorId, action, id, key];
+    const { rows: [previous] } = await client.query<{ request_fingerprint: string; result: Result }>(
+      `SELECT request_fingerprint, result FROM wa_admin_actions
+       WHERE actor_id = $1 AND action = $2 AND target_id = $3 AND idempotency_key = $4`, scope,
+    );
+    if (previous) return { result: previous.request_fingerprint === fingerprint ? previous.result
+      : reject(409, "Idempotency key was used with a different request") };
+
+    let result: Result;
+    let syncKey: string | undefined;
+    if (handoff.status !== "open") {
+      result = reject(409, "Handoff is closed");
+    } else if (input.action === "close") {
+      await closeHandoff(client, id, conversationKey, actorId);
+      syncKey = conversationKey;
+      result = closedResult(id);
+    } else {
+      const { rows: [trigger] } = await client.query<InboundRecord>(
+        "SELECT normalized_payload FROM wa_webhook_events WHERE id = $1", [handoff.trigger_event_id],
+      );
+      const peer = trigger.normalized_payload;
+      if (!peer.senderE164) {
+        result = reject(409, "No verified recipient for this conversation");
+      } else {
+        const actionKey = createHash("sha256").update(JSON.stringify(scope)).digest("hex");
+        const taskId = await enqueueConversationText(client, {
+          kind: "agent_reply", businessKey: `agent_reply:${actionKey}`, conversationKey,
+          provider: peer.provider, accountId: peer.accountId, recipientE164: peer.senderE164, text: input.text,
+        });
+        result = { status: 202, body: { taskId, status: "pending" } };
+      }
+    }
+    await client.query(
+      `INSERT INTO wa_admin_actions (actor_id, action, target_id, idempotency_key, request_fingerprint, reason, result)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`, [...scope, fingerprint, input.reason, result],
+    );
+    return { result, syncKey };
+  });
+  if (committed.syncKey) await mute.sync(committed.syncKey).catch(() => undefined);
+  return committed.result;
+}

@@ -1,0 +1,9 @@
+阶段 1 PostgreSQL 验收记录（2026-11-23）
+以数据库比较结果记录标准化验证，省略完整手机号。
+
+ order_number | currency | phone_is_e164 | whatsapp_opt_in | opt_in_type | shipping_phone_matches 
+--------------+----------+---------------+-----------------+-------------+------------------------
+            1 | myr      | t             | true            | boolean     | t
+            2 | myr      | t             | false           | boolean     | t
+(2 rows)
+

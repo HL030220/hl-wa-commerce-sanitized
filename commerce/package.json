@@ -1,0 +1,29 @@
+{
+  "name": "hl-commerce",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "hl": "node scripts/hl.cjs",
+    "build": "node scripts/hl.cjs build",
+    "start": "medusa start",
+    "dev": "node scripts/hl.cjs develop",
+    "seed": "node -e \"require('child_process').execFileSync(process.execPath,[require.resolve('@medusajs/cli/cli'),'exec',require('fs').existsSync('./src/scripts/seed.ts')?'./src/scripts/seed.ts':'./src/scripts/seed.js'],{stdio:'inherit'})\""
+  },
+  "dependencies": {
+    "@medusajs/admin-sdk": "2.23.0",
+    "@medusajs/cli": "2.23.0",
+    "@medusajs/framework": "2.23.0",
+    "@medusajs/medusa": "2.23.0",
+    "libphonenumber-js": "1.13.17",
+    "qrcode": "1.5.4",
+    "stripe": "23.2.0",
+    "ts-node": "10.9.2"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

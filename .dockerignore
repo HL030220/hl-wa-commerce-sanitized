@@ -1,0 +1,11 @@
+**/node_modules
+**/.medusa
+**/.next
+**/.next-*
+**/.env*
+.env*
+.git
+**/.git
+**/*.log
+**/*.tsbuildinfo
+commerce/.tmp-pub-key-*

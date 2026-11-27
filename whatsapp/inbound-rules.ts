@@ -1,0 +1,24 @@
+import type { InboundTextEvent } from "./providers/types.ts";
+import { isE164 } from "./providers/shared.ts";
+
+const selfResumeCommands = new Set([
+  "0", "ai", "bot", "menu", "自助", "自助查单", "恢复", "恢复ai", "恢复自助", "取消人工", "退出人工",
+]);
+
+export function parseActivationToken(text: string): string | null {
+  const match = /(?:^|[^0-9A-Z])([0-9A-HJKMNP-TV-Z]{4})-?([0-9A-HJKMNP-TV-Z]{4})-?([0-9A-HJKMNP-TV-Z]{4})-?([0-9A-HJKMNP-TV-Z]{4})(?![0-9A-Z])/i.exec(text);
+  return match ? match.slice(1).join("").toUpperCase() : null;
+}
+
+export function isSelfResumeCommand(text: string) {
+  return selfResumeCommands.has(text.replace(/^[\s「」『』"'。.!！]+|[\s「」『』"'。.!！]+$/g, "").toLowerCase());
+}
+
+export function ruleHandoffReason(event: InboundTextEvent) {
+  if (!event.senderE164 || !isE164(event.senderE164)) return "unverified_sender";
+  if (isSelfResumeCommand(event.text)) return null;
+  if (/退款|退货|退貨|退錢|\brefunds?\b|\bminta bayaran balik\b/i.test(event.text)) return "refund_request";
+  if (/投诉|投訴|举报|舉報|\bcomplain(?:t|ts)?\b|\baduan\b/i.test(event.text)) return "complaint";
+  if (/人工|转客服|轉客服|真人客服|\b(?:human|live) (?:agent|support)\b|\bcustomer (?:service|support)\b|\bspeak to (?:an? |the )?(?:agent|person|human)\b|^[\s「」『』"']*(?:human|agent)[\s「」『』"'。.!！?？]*$/i.test(event.text)) return "human_requested";
+  return null;
+}
