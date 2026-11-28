@@ -1,3 +1,5 @@
+> **语言：** [English](en/stripe-payment-reconciliation.md) | **简体中文**
+
 # Stripe 线上支付持续对账与异常处理闭环方案
 
 ## 1. 背景与问题根因

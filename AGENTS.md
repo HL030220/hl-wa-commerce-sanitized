@@ -1,28 +1,30 @@
-# 项目开发规则
+> **Language:** **English** | [简体中文](AGENTS.zh-CN.md)
 
-本文件适用于此项目及其子目录。阶段范围、并行分工和验收标准见 [首版开发规格](wa_commerce_ai_agent_spec_1.md)。
+# Project Development Rules
 
-## 系统命名
+This file applies to this repository and all of its subdirectories. For phase scope, parallel task splits, and acceptance criteria, see the [v1 Development Specification](docs/en/v1-spec.md).
 
-- 电商系统统一称为 **HL**。商城、后台、项目文档、演示资料和项目自有配置统一使用 HL，禁止重新引入旧品牌名。第三方依赖的固定包名与运行入口按上游接口使用。更名范围见 [HL 品牌更名记录](开发进度.md#hl-品牌)。
+## System Naming
 
-## 阶段启动与并行
+- The commerce system is uniformly named **HL**. The storefront, admin console, project documentation, demo materials, and repository-owned configuration must all use **HL** and must not reintroduce any legacy brand name. Upstream third-party dependency package names and runtime entrypoints follow their upstream interfaces. See the [HL Branding Note](docs/en/development-progress.md#hl-branding).
 
-- 每个新聊天开始实施前，读取首版开发规格和 [开发进度记录](开发进度.md)，核对当前阶段、相关文件、最近一次验收结果及待验证项。根据记录继续当前阶段，或从已完成阶段记录的下一步接手。
-- 按规格书第 6 节推进。**阶段 2、3、4 按本地验收和书面交接放行下一阶段。** 当前阶段的本地必验项通过后，将实际证据、外部待验项和恢复条件写入 `开发进度.md`，即可接手下一阶段。Meta 和 Evolution 的真机验收可以集中补做。
-- 阶段 5 可先完成本地回归、可执行的复现检查、交付材料和模拟演示，并登记外部待验项。真机或容器冷启动证据仍缺时，按实际状态记录为待验证。补齐所有 P0 必验项后，才将 v1 标为最终验收通过；全部 P0 通过后启动 P1。
-- 按规格书分发可独立并行的子任务。所有 sub-agent 使用 **GPT-6.1 Terra，High 推理**（`model=gpt-6.1-terra`、`reasoning_effort=high`）。先明确共享契约与文件归属，再并行修改。若指定配置当前不可用，由主 agent 接手相应子任务，并在进度记录写明原因和实际分工。
-- 主 agent 负责共享契约、集成和最终验收。并行任务交回改动范围、可复跑的验证结果和剩余问题，主 agent 将结果汇总到阶段记录。
+## Phase Startup & Parallel Execution
 
-## 每阶段验收与书面交接
+- Before starting work in a new session, read the v1 Development Specification and [Development Progress](docs/en/development-progress.md) to verify the current stage, relevant files, latest acceptance results, and pending items. Resume the current stage or pick up from the next step recorded in the last completed stage.
+- Proceed according to Section 6 of the specification. **Stages 2, 3, and 4 advance based on local acceptance and written handoff.** Once local required checks for the current stage pass, record the actual evidence, pending external checks, and recovery conditions in `docs/en/development-progress.md` (and `开发进度.md`) before moving to the next stage. Live handset acceptance for Meta and Evolution may be batched later.
+- Stage 5 may complete local regressions, reproducible verification checks, delivery docs, and simulated demos first while logging pending external checks. When live handset or container cold-start evidence is still missing, record those items as pending. Mark v1 as finally accepted only after all P0 required items pass; start P1 only after all P0 checks pass.
+- Dispatch independent parallel subtasks according to the specification. All sub-agents use **GPT-6.1 Terra, High reasoning** (`model=gpt-6.1-terra`, `reasoning_effort=high`). Establish shared contracts and file ownership before making parallel edits. If the designated configuration is unavailable, the primary agent takes over the subtask and logs the reason and actual division of work in the progress log.
+- The primary agent owns shared contracts, integration, and final acceptance. Parallel subtasks hand back changed files, reproducible verification results, and open issues, which the primary agent consolidates into the stage record.
 
-阶段 1 到阶段 5 均需实行。每个阶段结束后，主 agent 先更新根目录 `开发进度.md`，再结束阶段或切换聊天。每阶段用短条目保存以下四项。
+## Per-Stage Acceptance & Written Handoff
 
-1. **已完成项**。列出实际完成的功能和主要改动文件，有提交时记下提交标识。
-2. **验收证据**。写明实际执行的命令或操作、验证结果及证据位置。涉及真机时记明已验证的通道。日志、订单号和截图按需脱敏。
-3. **待验证项**。写明尚未通过、尚未执行或依赖外部条件的验收项及原因。无待验证项时写明“无”。
-4. **下一步**。写明接手后的第一项操作及所属阶段。阶段 5 写明交付状态及后续范围。
+Applies to Stages 1 through 5. At the end of each stage, the primary agent updates the progress log before closing the stage or switching sessions, using concise entries covering four items:
 
-涉及 v1 P0 的窗口接手前先读 [统一验收台账](<v1 P0 验收台账.md>)。影响验收的修改、环境变更或复验结束后，更新对应条目并追加本窗口的结果和脱敏证据链接。当前通过与待验状态以台账为准，详细证据继续写入阶段验收记录。
+1. **Completed items**: Features actually delivered, key modified files, and commit hashes when committed.
+2. **Acceptance evidence**: Exact commands or operations executed, observed outcomes, and evidence locations. Specify verified channels for live handset tests. Redact logs, order numbers, and screenshots as needed.
+3. **Pending items**: Checks not yet passing, not yet executed, or blocked on external dependencies, along with reasons. Write "None" if nothing remains pending.
+4. **Next step**: The first concrete action for the next session and its stage. Stage 5 records delivery status and follow-up scope.
 
-按证据记录“本地验收通过”或“最终验收通过”。本地必验项未通过时，记录问题及恢复条件，先处理当前阶段的本地阻塞。仅外部必验项待验证时，按上述规则推进后续阶段，并保留待验项目、恢复条件及补验步骤。
+Sessions touching v1 P0 must read the [Unified Acceptance Ledger](docs/en/v1-p0-acceptance-ledger.md) before starting. After any acceptance-affecting code change, environment change, or re-verification, update the relevant entries and append the session's outcome and redacted evidence links. Current pass/pending status follows the ledger, while detailed evidence remains in the stage acceptance records.
+
+Record status accurately as either "Local acceptance passed" or "Final acceptance passed". If a local required check fails, log the defect and recovery criteria and resolve the local blocker first. When only external checks remain pending, follow the rules above to advance while retaining the pending items, recovery conditions, and follow-up steps.

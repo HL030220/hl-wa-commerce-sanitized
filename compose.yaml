@@ -31,7 +31,7 @@ services:
       context: .
       dockerfile: docker/commerce.Dockerfile
     environment:
-      # 随 Compose 启动的 PostgreSQL 仅在项目网络内提供连接，默认未配置 TLS。
+      # Bundled PostgreSQL runs strictly inside the Compose private network without TLS by default.
       DATABASE_URL: "postgresql://${POSTGRES_USER:-wa_commerce}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-wa_commerce}?sslmode=disable"
       REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
@@ -73,7 +73,7 @@ services:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9000/health').then(response => { if (!response.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
       interval: 5s
       timeout: 4s
-      # 空卷迁移和播种在软件模拟虚拟机上耗时较长，就绪后探测立即生效。
+      # Empty-volume migrations and seeding take longer on emulated VMs; the probe passes as soon as ready.
       start_period: 20m
       retries: 25
 

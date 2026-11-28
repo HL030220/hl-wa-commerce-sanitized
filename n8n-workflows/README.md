@@ -1,24 +1,26 @@
-# n8n 查单工作流
+> **Language:** **English** | [简体中文](README.zh-CN.md)
 
-`order-lookup.json` 面向 n8n **2.48.7**，入口为私网 `POST /webhook/wa-order-lookup`。只接受 `{taskId, text, taskToken}`，响应仅有 `intent`。Webhook 必须由私网入口限制来源，不能公开暴露。
+# n8n Order-Lookup Workflow
 
-## 配置与导入
+`order-lookup.json` targets n8n **2.48.7** and exposes a private-network entrypoint at `POST /webhook/wa-order-lookup`. It accepts only `{taskId, text, taskToken}` and returns only `{intent}`. The webhook must be restricted to private-network callers and never exposed publicly.
 
-1. 导入 `order-lookup.json`。在“分类请求”节点填写可信私网分类代理的 OpenAI Chat Completions 兼容 URL，并按代理配置调整请求中的 `model`。模型凭据保存在分类代理。在“受限查单工具”节点填写 WhatsApp 私有 API 的固定地址，例如 `http://whatsapp:9012/internal/ai/order-lookups`。
-2. 在 n8n 中创建 Header Auth 凭据，Header Name 填 `Authorization`，Header Value 填 `Bearer ` 加上与 WhatsApp 服务相同的 `WA_N8N_WEBHOOK_TOKEN`。在“接收任务”节点选择该凭据。导出文件只包含凭据 ID 占位符。
-3. 保存并发布工作流。将 WhatsApp 的 `WA_N8N_WEBHOOK_URL` 指向生产路径 `/webhook/wa-order-lookup`。编辑器监听调试时使用 `/webhook-test/wa-order-lookup`。
-4. 分类代理接收 `{model, temperature, messages}`，其中 `messages` 只有固定分类提示与客户 `text`，应返回 `choices[0].message.content` 为 JSON 字符串，例如 `{"intent":"lookup_order"}`。只允许三个意图；格式错误、模型 HTTP 异常或工具 HTTP 异常会使执行失败，由 WhatsApp 服务固定转人工。代理应限制请求日志、超时和访问权限。
+## Configuration & Import
 
-查单工具请求固定发往 WhatsApp 私有 API，两条工作流 HTTP 请求都禁用重定向。Bearer 凭据取自当前任务，正文仅含十进制 `orderNumber`。工具的 `matched`、`unavailable`、`error` 均由工作流统一返回 `lookup_order` 意图，主服务根据持久化的任务摘要生成回复或转人工。数字须紧跟 `#`、`order`、`order number`、`订单`、`订单号` 或 `单号`。多个候选或没有明确标记时询问订单号，越界或零时转人工。
+1. Import `order-lookup.json`. In the classifier HTTP node, set the OpenAI Chat Completions–compatible URL of a trusted private classification proxy and adjust `model` as required by the proxy (keep model credentials inside the proxy). In the restricted order-lookup tool node, configure the fixed WhatsApp private API URL, e.g. `http://whatsapp:9012/internal/ai/order-lookups`.
+2. In n8n, create a Header Auth credential with Header Name `Authorization` and Header Value `Bearer ` followed by the same `WA_N8N_WEBHOOK_TOKEN` configured on the WhatsApp service. Select this credential on the webhook trigger node. The exported workflow contains only a placeholder credential ID.
+3. Save and publish the workflow. Point WhatsApp's `WA_N8N_WEBHOOK_URL` to the production path `/webhook/wa-order-lookup` (use `/webhook-test/wa-order-lookup` only while debugging in the editor).
+4. The classification proxy receives `{model, temperature, messages}` where `messages` contains only the fixed classification prompt and the customer `text`. It must return a JSON string in `choices[0].message.content`, such as `{"intent":"lookup_order"}`. Only the three defined intents are permitted; malformed payloads, model HTTP errors, or tool HTTP errors fail the execution so the WhatsApp service falls back to human handoff. Restrict request logging, timeouts, and network access on the proxy.
 
-模型返回 `lookup_order` 或 `ask_order_number` 时，工作流都复核正文中的订单号。有且仅有一个有效单号时调用受限查单工具，例如 `Could you tell me where order #123 is?` 提取 `123`。`handoff` 直接返回接管意图。
+The lookup tool request targets the fixed WhatsApp private API URL, and both workflow HTTP requests disable redirects. The Bearer token comes from the current task, and the JSON body contains only a decimal `orderNumber`. Whether the tool returns `matched`, `unavailable`, or `error`, the workflow returns intent `lookup_order`; the WhatsApp service reads the persisted task summary to reply or escalate. Order digits must immediately follow `#`, `order`, `order number`, `订单`, `订单号`, or `单号`. Multiple candidates or unmarked numbers prompt for an order number; out-of-range or zero values escalate to human handoff.
 
-工作流关闭成功和错误执行数据持久化；还需在部署层关闭可能记录请求正文和 Authorization 的反向代理、分类代理和 HTTP 日志，并限制 n8n 管理界面权限。手工调试时 n8n 编辑器可能保留执行数据，请只使用虚构数据并按部署策略清除。
+Whenever the classifier returns `lookup_order` or `ask_order_number`, the workflow re-checks the message text for an order number. When exactly one valid order number is found (for example extracting `123` from `Could you tell me where order #123 is?`), it calls the restricted lookup tool. A `handoff` result returns the handoff intent directly.
 
-## 本地逻辑检查
+The workflow disables saving both successful and failed execution data. At the deployment layer, also disable request-body and `Authorization` logging across reverse proxies, classification proxies, and HTTP logs, and restrict access to the n8n admin UI. Because manual editor runs may retain execution data, use only synthetic inputs during debugging and purge data per deployment policy.
 
-在项目根目录运行 `node --test n8n-workflows/order-lookup.test.cjs`。生成器 `generate.cjs` 仅用于维护导出 JSON，修改生成器后执行 `node n8n-workflows/generate.cjs` 再运行测试。此检查不替代在锁定版 n8n 中导入、发布及以模拟分类服务和工具端点运行的集成验证。
+## Local Logic Checks
 
-## 模拟分类器
+Run `node --test n8n-workflows/order-lookup.test.cjs` from the repository root. `generate.cjs` maintains the exported workflow JSON; after modifying the generator, run `node n8n-workflows/generate.cjs` and re-run the test suite. This check does not replace importing, publishing, and running integration verification in pinned n8n against a mock classifier and tool endpoint.
 
-执行 `node n8n-workflows/mock-classifier.cjs`，默认监听 `127.0.0.1:19043/v1/chat/completions`，可用 `MOCK_CLASSIFIER_PORT` 更改端口。文本含退款、投诉、人工或客服等词时返回 `handoff`，包含明确订单号时返回 `lookup_order`，其他返回 `ask_order_number`。文本包含 `[mock-fail]` 时返回 HTTP 503。双通道实测及复跑方式见 [阶段 4 验收记录](../docs/stage4/验收记录.md)。
+## Mock Classifier
+
+Run `node n8n-workflows/mock-classifier.cjs`, which listens on `127.0.0.1:19043/v1/chat/completions` by default (override via `MOCK_CLASSIFIER_PORT`). Messages mentioning refunds, complaints, or human support return `handoff`; messages containing an explicit order number return `lookup_order`; all other messages return `ask_order_number`. Messages containing `[mock-fail]` return HTTP `503`. See [Stage 4 Acceptance Record](../docs/en/stage4/acceptance-record.md) for dual-channel test results and replay instructions.

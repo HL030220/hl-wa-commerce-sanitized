@@ -1,3 +1,5 @@
+> **语言：** [English](docs/en/v1-spec.md) | **简体中文**
+
 # `wa-commerce-ai` 开发规格说明书（Coding Agent Specification）
 
 本规格书面向 AI 开发 Agent（如 Cursor、Claude Code、Windsurf 等）与全栈工程师，用于从零构建一个面向电商场景的 **“电商网站 + WhatsApp AI 自动化闭环系统”** GitHub 作品集项目。项目重点验证两项核心工程能力：**独立搭建可扩展电商系统** 与 **生产级 WhatsApp 自动化维护**。

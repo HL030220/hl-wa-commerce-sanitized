@@ -1,3 +1,5 @@
+> **语言：** [English](en/whatsapp-number-activation.md) | **简体中文**
+
 # WhatsApp 号码归属激活
 
 ## 背景与客户流程

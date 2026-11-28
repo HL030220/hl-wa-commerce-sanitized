@@ -1,0 +1,8 @@
+Stage 1 PostgreSQL Acceptance Record (2026-11-23)
+Normalization verified via database comparison; full phone numbers omitted.
+
+ order_number | currency | phone_is_e164 | whatsapp_opt_in | opt_in_type | shipping_phone_matches 
+--------------+----------+---------------+-----------------+-------------+------------------------
+            1 | myr      | t             | true            | boolean     | t
+            2 | myr      | t             | false           | boolean     | t
+(2 rows)
