@@ -5,7 +5,7 @@ import { isOrderNumber, type OrderSummary, type ActivationResult } from "./comme
 import { lockConversation, readConversation, recordOrderMiss, resetOrderMisses, type MuteCache } from "./conversations.ts";
 import { transaction } from "./db.ts";
 import { openHandoff, recoverHandoff, type InboundRecord } from "./handoffs.ts";
-import { isSelfResumeCommand, parseActivationToken, ruleHandoffReason } from "./inbound-rules.ts";
+import { isGreeting, isSelfResumeCommand, parseActivationToken, parseEnglishOrderQuery, ruleHandoffReason } from "./inbound-rules.ts";
 import { isE164, objectRecord } from "./providers/shared.ts";
 import type { CtwaReferral } from "./providers/types.ts";
 import { enqueueConversationText } from "./queue.ts";
@@ -13,7 +13,7 @@ import { enqueueConversationText } from "./queue.ts";
 type Intent = "lookup_order" | "ask_order_number" | "handoff";
 type Lookup = ({ status: "matched" } & OrderSummary) | { status: "unavailable" | "error" };
 type Classifier = (task: { taskId: string; text: string; taskToken: string }) => Promise<Intent>;
-type Claimed = InboundRecord & { version: string; owner: string; token: string; followupNumber?: string };
+type Claimed = InboundRecord & { version: string; owner: string; token: string; orderNumber?: string };
 type LookupOrder = (orderNumber: string, senderE164: string) => Promise<OrderSummary | null>;
 type Activation = { consume: (token: string, senderE164: string, referral?: CtwaReferral) => Promise<ActivationResult>; enqueueConfirmation: (id: string) => Promise<unknown> };
 type ActivationEnvelope = ReturnType<typeof createActivationEnvelope>;
@@ -24,6 +24,8 @@ export const defaultHandoffIdleMinutes = 30;
 const tokenHash = (token: string) => createHash("sha256").update(token).digest("hex");
 const intentTimeoutMs = 22_000;
 const leaseMs = 45_000;
+const orderNumberPrompt = "Please provide your order number, e.g. #123.";
+const welcomeText = 'Hi! Welcome to HL. To check your order, reply with your order number (e.g. #123). For help from our team, reply "human agent".';
 export const resumeText = "You are back in self-service order lookup mode. Please send your order number (e.g. #123) to check its status, or reply \"human agent\" if you need assistance from our team.";
 
 export function createClassifier(endpoint: string, webhookToken: string): Classifier {
@@ -66,7 +68,7 @@ async function hasOrderPrompt(client: PoolClient, event: InboundRecord & { versi
      JOIN wa_notifications n ON n.business_key = 'ai_reply:' || previous.id::text
      JOIN wa_notification_history h ON h.notification_id = n.id AND h.attempt_id = n.active_attempt_id
      JOIN wa_webhook_events incoming ON incoming.id = $2
-     WHERE previous.processing_reason IN ('ask_order_number', 'order_retry_prompt', 'self_service_resumed', 'wa_activation_verified')
+     WHERE previous.processing_reason IN ('greeting', 'ask_order_number', 'order_retry_prompt', 'self_service_resumed', 'wa_activation_verified')
        AND n.conversation_version = $3
        AND n.status IN ('accepted', 'delivered') AND h.status = 'dispatching'
        AND h.created_at <= incoming.received_at AND h.created_at + interval '15 minutes' > clock_timestamp()
@@ -184,7 +186,17 @@ async function claim(pool: Pool, mute: MuteCache, priorityOnly: boolean, idleMin
       await processed(client, event.id, reason);
       return { sync: key };
     }
-    const bareNumber = /^[#＃]\s*(\d+)$/.exec(event.normalized_payload.text.trim())?.[1];
+    const text = event.normalized_payload.text;
+    if (isGreeting(text)) {
+      await queueAiReply(client, event, event.version, welcomeText, "greeting");
+      return { sync };
+    }
+    const orderQuery = parseEnglishOrderQuery(text);
+    if (orderQuery && !orderQuery.orderNumber) {
+      await queueAiReply(client, event, event.version, orderNumberPrompt, "ask_order_number");
+      return { sync };
+    }
+    const bareNumber = /^[#＃]\s*(\d+)$/.exec(text.trim())?.[1];
     const followupNumber = bareNumber?.replace(/^0+/, "");
     if (followupNumber !== undefined && (!isOrderNumber(followupNumber) || !await hasOrderPrompt(client, event))) {
       await processed(client, event.id, "order_followup_without_prompt");
@@ -202,7 +214,7 @@ async function claim(pool: Pool, mute: MuteCache, priorityOnly: boolean, idleMin
        ON CONFLICT (event_id) DO UPDATE SET token_hash = EXCLUDED.token_hash, version = EXCLUDED.version,
          expires_at = EXCLUDED.expires_at, order_number = NULL, result = NULL`, [event.id, tokenHash(token), event.version, expires],
     );
-    return { task: { ...event, owner, token, followupNumber }, sync };
+    return { task: { ...event, owner, token, orderNumber: orderQuery?.orderNumber ?? followupNumber }, sync };
   });
 }
 
@@ -241,7 +253,7 @@ async function finish(pool: Pool, task: Claimed, intent: Intent | null, missThre
     const event = task.normalized_payload;
     const verifiedSender = event.senderE164 && isE164(event.senderE164);
     if (verifiedSender && intent === "ask_order_number" && !result) {
-      await queueAiReply(client, task, task.version, "Please provide your order number, e.g. #123.", intent);
+      await queueAiReply(client, task, task.version, orderNumberPrompt, intent);
       return false;
     }
     if (verifiedSender && intent === "lookup_order" && result?.status === "matched") {
@@ -276,8 +288,8 @@ export function createInbound(pool: Pool, mute: MuteCache, lookupOrder: LookupOr
     const task = claimResult.task;
     if (!task) return true;
     let intent: Intent | null | undefined;
-    if (task.followupNumber) {
-      await lookup(task.token, { orderNumber: task.followupNumber });
+    if (task.orderNumber) {
+      await lookup(task.token, { orderNumber: task.orderNumber });
       intent = "lookup_order";
     } else {
       intent = await classifier?.({ taskId: task.id, text: task.normalized_payload.text, taskToken: task.token }).catch(() => null);

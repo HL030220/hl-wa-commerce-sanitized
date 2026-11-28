@@ -64,6 +64,10 @@ async function checkOrderFollowup(t: TestContext, channel: "evolution" | "meta_c
     response.setHeader("content-type", "application/json");
     if (request.url === "/classify") {
       classified.push(body.text);
+      if (/^where is order\b/i.test(body.text)) {
+        response.writeHead(503).end();
+        return;
+      }
       // 重现裸单号交给分类器时返回非法意图的真机故障。
       const complete = /^查询订单 #(\d+)$/.exec(body.text);
       if (complete) {
@@ -370,6 +374,52 @@ async function checkOrderFollowup(t: TestContext, channel: "evolution" | "meta_c
     );
     assert.equal(aged.rowCount, 1);
     await inactive(owner);
+  });
+
+  await t.test("英文查单无需分类器，缺单号追问并按可信号码校验归属", async () => {
+    const before = classified.length;
+    const questionId = await receive(owner, "where is order?");
+    assert.equal(await handler.runOnce(), true);
+    await sent(owner, promptText);
+    assert.equal((await event(questionId)).processing_reason, "ask_order_number");
+
+    const lookupId = await receive(owner, `where is order #${orderNumber}`);
+    assert.equal(await handler.runOnce(), true);
+    await sent(owner, statusText);
+    assert.equal((await event(lookupId)).result, "matched");
+
+    const otherId = await receive(other, `where is order ${orderNumber}?`);
+    assert.equal(await handler.runOnce(), true);
+    await sent(other, retryText(orderNumber));
+    assert.equal((await event(otherId)).result, "unavailable");
+    assert.deepEqual(queried.slice(-2), [{ orderNumber, senderE164: owner }, { orderNumber, senderE164: other }]);
+    assert.equal(classified.length, before);
+    const open = await pool.query("SELECT 1 FROM wa_handoffs WHERE status = 'open'");
+    assert.equal(open.rowCount, 0);
+  });
+
+  await t.test("问候回复英文开场白，接受单号续答并保留人工接管", async () => {
+    const before = classified.length;
+    const greeting = await receive(owner, "hello");
+    assert.equal(await handler.runOnce(), true);
+    await sent(owner, 'Hi! Welcome to HL. To check your order, reply with your order number (e.g. #123). For help from our team, reply "human agent".');
+    assert.equal((await event(greeting)).processing_reason, "greeting");
+
+    const lookupId = await receive(owner, answer);
+    assert.equal(await handler.runOnce(), true);
+    await sent(owner, statusText);
+    assert.equal((await event(lookupId)).result, "matched");
+    assert.deepEqual(queried.at(-1), { orderNumber, senderE164: owner });
+
+    const handoffId = await receive(owner, "Hi, I need a human agent");
+    assert.equal(await handler.runPriority(), true);
+    await sent(owner, handoffText);
+    assert.equal((await event(handoffId)).processing_reason, "human_requested");
+    const muted = await receive(owner, "Hello! 👋");
+    assert.equal(await handler.runOnce(), true);
+    assert.equal((await event(muted)).processing_reason, "human_handoff");
+    assert.equal(await queue.runOnce(), false);
+    assert.equal(classified.length, before);
   });
 }
 

@@ -1,3 +1,4 @@
+import { isOrderNumber } from "./commerce.ts";
 import type { InboundTextEvent } from "./providers/types.ts";
 import { isE164 } from "./providers/shared.ts";
 
@@ -12,6 +13,18 @@ export function parseActivationToken(text: string): string | null {
 
 export function isSelfResumeCommand(text: string) {
   return selfResumeCommands.has(text.replace(/^[\s「」『』"'。.!！]+|[\s「」『』"'。.!！]+$/g, "").toLowerCase());
+}
+
+export function isGreeting(text: string) {
+  return /^(?:(?:hi|hello|hey)(?:\s+there)?|good\s+(?:morning|afternoon|evening)|hai|helo|selamat\s+(?:pagi|petang|malam)|你好|您好|嗨)[\s.!?。！？]*(?:👋\p{Emoji_Modifier}?)?$/iu.test(text.trim());
+}
+
+export function parseEnglishOrderQuery(text: string) {
+  // 整句匹配常见查单问法，其他语句继续交给分类工作流。
+  const match = /^(?:please\s+)?(?:where(?:\s+is|['’]s)|track|check)\s+(?:(?:my|the)\s+)?order(?:(?:\s+(?:number|no\.?|id))?(?:\s*[#＃:]\s*|\s+)(\d+))?[.?!。？！]*$/i.exec(text.trim());
+  if (!match) return null;
+  const number = match[1]?.replace(/^0+/, "");
+  return { orderNumber: isOrderNumber(number) ? number : null };
 }
 
 export function ruleHandoffReason(event: InboundTextEvent) {

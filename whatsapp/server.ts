@@ -1,13 +1,13 @@
 import { type Server } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
+import { parseOperators } from "./admin-auth.ts";
 import { createActivationEnvelope } from "./activation-envelope.ts";
 import { createCommerceClient, enqueueOrder, initializeReconcile, reconcileOrders } from "./commerce.ts";
 import { createMuteCache } from "./conversations.ts";
 import { createPostgresWebhookStore, createWebhookPool } from "./db.ts";
 import { createClassifier, createInbound, defaultHandoffIdleMinutes, defaultOrderMissThreshold } from "./inbound.ts";
-import { createNotificationServer, operatorPermissions, type Operator } from "./notification-api.ts";
+import { createNotificationServer } from "./notification-api.ts";
 import { createProviderRegistry } from "./providers/factory.ts";
-import { objectRecord } from "./providers/shared.ts";
 import type { ProviderOptions } from "./providers/types.ts";
 import { createQueue, type QueueOptions } from "./queue.ts";
 import { createQueueRedis, createSendLock } from "./send-lock.ts";
@@ -47,27 +47,6 @@ function required(key: string, min = 1) {
   return value;
 }
 
-function operators(internalTokens: string[]): Operator[] {
-  const raw = process.env.WA_ADMIN_OPERATORS_JSON?.trim();
-  if (!raw) return [];
-  let data: unknown;
-  try { data = JSON.parse(raw); } catch { throw new Error("Invalid WA_ADMIN_OPERATORS_JSON"); }
-  if (!Array.isArray(data)) throw new Error("Invalid WA_ADMIN_OPERATORS_JSON");
-  const ids = new Set<string>();
-  const tokens = new Set(internalTokens);
-  return data.map((entry: unknown) => {
-    const operator = objectRecord(entry);
-    if (typeof operator?.id !== "string" || !/^[a-zA-Z0-9_.@-]{1,128}$/.test(operator.id) ||
-      typeof operator.token !== "string" || operator.token.length < 32 || !/^\S+$/.test(operator.token) ||
-      !Array.isArray(operator.permissions) || !operator.permissions.length ||
-      operator.permissions.some(value => !operatorPermissions.some(permission => permission === value)) ||
-      ids.has(operator.id) || tokens.has(operator.token)) throw new Error("Invalid WhatsApp operator configuration");
-    ids.add(operator.id);
-    tokens.add(operator.token);
-    return { id: operator.id, token: operator.token, permissions: operator.permissions };
-  });
-}
-
 async function poll(signal: AbortSignal, job: string, run: () => Promise<unknown>, idleMs: number) {
   let nextLog = 0;
   while (!signal.aborted) {
@@ -96,7 +75,8 @@ export async function startWhatsAppService(providerOptions?: ProviderOptions, qu
   const workflowToken = workflowUrl ? required("WA_N8N_WEBHOOK_TOKEN", 24) : undefined;
   if (workflowToken === waToken || workflowToken === commerceToken) throw new Error("Internal service tokens must differ");
   const classifier = workflowUrl && workflowToken ? createClassifier(workflowUrl, workflowToken) : undefined;
-  const operatorConfig = operators(workflowToken ? [waToken, commerceToken, workflowToken] : [waToken, commerceToken]);
+  const operatorConfig = parseOperators(process.env.WA_ADMIN_OPERATORS_JSON,
+    workflowToken ? [waToken, commerceToken, workflowToken] : [waToken, commerceToken]);
   const redisUrl = required("WA_REDIS_URL");
   const ports = {
     meta_cloud: port("WA_META_WEBHOOK_PORT", 9010),
@@ -134,7 +114,9 @@ export async function startWhatsAppService(providerOptions?: ProviderOptions, qu
       await listen(server, hosts[name], ports[name]);
       console.log(`WhatsApp webhook listening on ${hosts[name]}:${ports[name]}${webhookPaths[name]}`);
     }
-    const internal = createNotificationServer({ pool, queue, commerce, internalToken: waToken, operators: operatorConfig, inbound, mute });
+    const internal = createNotificationServer({
+      pool, queue, commerce, internalToken: waToken, operators: operatorConfig, adminRedis: redis, inbound, mute,
+    });
     servers.push(internal);
     await listen(internal, internalHost, internalPort);
     console.log(`WhatsApp private API listening on ${internalHost}:${internalPort}`);

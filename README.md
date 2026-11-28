@@ -211,6 +211,8 @@ npm --prefix whatsapp start
 
 Meta 订单确认模板按一个正文位置参数配置，`{{1}}` 为订单号，例如 `Your order #{{1}} is confirmed. Thank you for your purchase.`。把供应商批准的模板名称和语言写入 `WA_META_ORDER_TEMPLATE_NAME` 与 `WA_META_ORDER_TEMPLATE_LANGUAGE`（例如 `en` 或 `en_US`）。用收件测试号向业务号码发送一条新消息，核对已验签入站记录的 `occurredAt`，随后在 24 小时窗口内验证文本。再发送包含演示订单号的模板，在手机核对订单号，并用 WAMID 和回传的尝试 ID 核对状态。 [Meta Webhook 验证](https://developers.facebook.com/docs/graph-api/webhooks/getting-started) · [Meta 发送接口](https://developers.facebook.com/documentation/business-messaging/whatsapp/reference/whatsapp-business-phone-number/message-api) · [Meta 状态回执](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/status/)
 
+HL 英文订单确认模板命名为 `hl_order_confirmation_en`，语言为 `en_US`，类别为实用型，正文为 `Your HL order #{{1}} is confirmed. Thank you for your purchase.`。发送环境在 Meta 批准后设置对应的模板名和语言。审核期间可继续使用已经获批的模板。号码验证提示由应用发送，使用自己的文案。
+
 Evolution 使用实例 API 密钥调用 `POST /webhook/set/{instance}`，请求体按下例配置。将地址换成 Evolution 可以访问的私网地址，并注入独立的 `WA_EVOLUTION_WEBHOOK_SECRET`。从测试手机验证入站，再发送普通文本和含订单号的固定确认文案，用响应的 `key.id`、同一实例的回执和手机收件互相核对。 [Evolution v2.3.7 Webhook 配置](https://github.com/evolution-foundation/evolution-api/blob/2.3.7/src/api/integrations/event/webhook/webhook.schema.ts) · [Evolution 文本发送](https://github.com/evolution-foundation/docs-evolution/blob/main/v2/api-reference/message-controller/send-text.mdx)
 
 ```json
@@ -256,7 +258,7 @@ if (result.status !== "accepted") process.exitCode = 1;
 
 ### 阶段 3 管理和故障恢复
 
-将 `WA_ADMIN_OPERATORS_JSON` 配置为 JSON 数组。每个操作员使用独立随机令牌，至少 32 字符。通过 `Authorization: Bearer <令牌>` 访问私有端口。
+将 `WA_ADMIN_OPERATORS_JSON` 配置为 JSON 数组。每个操作员都使用独立随机令牌，至少 32 字符。只配置令牌的既有私网部署可以直接通过 `Authorization: Bearer <令牌>` 访问私有端口。为每个客服操作员配置密码哈希后，管理 API 仅接受完成两步登录后签发的会话。
 
 ```json
 [{"id":"demo-operator","token":"<该操作员的独立随机令牌>","permissions":["notifications:read","notifications:write"]}]
@@ -284,11 +286,13 @@ npm --prefix whatsapp test
 
 ### 阶段 4 查单与人工接管
 
-按 [n8n 工作流说明](n8n-workflows/README.md) 导入并发布工作流，在 WhatsApp 服务配置 `WA_N8N_WEBHOOK_URL` 和独立的 `WA_N8N_WEBHOOK_TOKEN`。退款、投诉和明确要求人工的消息直接进入接管。查单依赖已认证入站中的发信号码和 HL 订单保存的结账号码。工作流或查单服务异常时，客户收到统一的人工接管确认。
+客户只发送 `hello`、`hi` 等常见问候时，WhatsApp 服务回复英文欢迎语，并提供输入订单号和联系人工的方式。服务直接识别 `where is order?`、`where is order #123` 等常见英文查单问法。已有订单号时，服务使用已认证入站的发信号码向 HL 校验该订单的激活归属。缺少订单号时，服务先追问。退款、投诉和明确要求人工的消息直接进入接管。
+
+其他自然语言通过 n8n 分类。按工作流说明导入并发布工作流，在 WhatsApp 服务配置 `WA_N8N_WEBHOOK_URL` 和独立的 `WA_N8N_WEBHOOK_TOKEN`。分类不可用或智能查单服务异常时，对应消息转人工。 [n8n 工作流说明](n8n-workflows/README.md)
 
 ### 查单容错与自助恢复
 
-WhatsApp 面向买家的自动回复与 Evolution 订单确认文案统一使用英文（入站仍兼容中文、英文和常见马来文关键词）。订单不存在、未激活和号码不匹配时均收到相同的英文未核验提示。前两次提示客户纠正，连续第三次转人工（客户也可随时回复 `human agent`、`agent` 或 `人工` 直接转接）。每次未匹配后的 15 分钟内仍计入连续次数，超时或成功查单后重新计数。收到激活成功、询问单号、纠错或切回自助的提示后，可在 15 分钟内直接回复 `#123` 或 `＃123`，由受限查单接口按已激活号码处理。
+WhatsApp 面向买家的自动回复与 Evolution 订单确认文案统一使用英文（入站仍兼容中文、英文和常见马来文关键词）。订单不存在、未激活和号码不匹配时均收到相同的英文未核验提示。前两次提示客户纠正，连续第三次转人工（客户也可随时回复 `human agent`、`agent` 或 `人工` 直接转接）。每次未匹配后的 15 分钟内仍计入连续次数，超时或成功查单后重新计数。收到欢迎语、激活成功、询问单号、纠错或切回自助的提示后，可在 15 分钟内直接回复 `#123` 或 `＃123`，由受限查单接口按已激活号码处理。
 
 转人工后可以继续留言，也可单独回复 `0` 或 `AI` 切回自助查单。默认连续静默 30 分钟后，客户发来下一条消息时，系统关闭旧接管并继续处理当条消息。客户留言和客服回复都会更新活动时间。
 
@@ -301,12 +305,27 @@ WhatsApp 面向买家的自动回复与 Evolution 订单确认文案统一使用
 
 ### 私有 Web 客服台
 
-打开 [WhatsApp Support Console](http://127.0.0.1:9012/admin/whatsapp/ui)，输入 `WA_ADMIN_OPERATORS_JSON` 中配置的操作员令牌并点击 `Sign in`。令牌保存在当前浏览器标签页的会话存储中，点击 `Sign out` 清除。客服台使用 WhatsApp 私有管理端口，请保持该端口仅在本机或受控的私有网络可达。
+打开 WhatsApp 客服台后，先输入客服操作员 `id` 和密码，点击 `Continue`。第一步通过后，输入该操作员原有的令牌，再点击 `Verify token and sign in`。客服台与 HL 电商后台分别管理账号，HL 后台使用自己现有的管理员账号和密码。 [WhatsApp 客服台](http://127.0.0.1:9012/admin/whatsapp/ui)
+
+在 Bash 中运行以下命令生成客服密码哈希。密码至少 15 个字符，输入时不回显。将哈希填入对应操作员的 `passwordHash` 字段，保留原 `token` 和 `permissions`。启用两步登录后，每个操作员都要配置密码哈希。在 Compose 的 `.env` 中用单引号括住整个 JSON 数组，按原样传递哈希中的 `$` 字符。重新创建 WhatsApp 服务以加载配置。
+
+```bash
+read -rsp 'WhatsApp password: ' wa_support_password
+printf '\n'
+printf '%s\n' "$wa_support_password" | node whatsapp/admin-auth.ts
+unset wa_support_password
+```
+
+账号和密码通过后，须在 5 分钟内提交同一操作员的令牌。令牌校验只尝试一次，输错后须从第一步重新开始。两步都通过后，浏览器标签页保存 8 小时会话。点击 `Sign out` 会立即撤销会话，更换凭据或移除操作员也会使先前会话失效。客服台使用 WhatsApp 私有管理端口，公网代理应使用 HTTPS。
+
+反向代理按路径把客服页面和客服管理接口交给 WhatsApp 服务，客服路由优先于通用电商后台路由。电商登录与管理员接口继续交给 HL。代理仅转发所需路由，并保留应用的登录和权限校验。
+
+客服台默认每 4 秒刷新，正在输入的草稿和翻阅历史的位置会保留。点击 `Refresh` 可跳到最新消息。
 
 - 在 `Human Handoffs` 标签页查看排队会话、消息状态和操作审计。输入回复后可按 `Ctrl+Enter` 或点击 `Send reply` 发送，或点击 `Unmute & Resume AI` 关闭接管。
 - 在 `Notifications & Retries` 标签页按状态查看任务。可补发的失败任务可以点击 `Retry delivery` 重新入队，未知状态须先填写核查结论和可追溯证据并提交 `Submit resolution`。权限分别由 `notifications:read` 和 `notifications:write` 控制。
 
-客服操作员通过 `WA_ADMIN_OPERATORS_JSON` 获得 `handoffs:read` 或 `handoffs:write` 权限，并用自己的 Bearer 令牌访问私有 API。写请求带 `Idempotency-Key`，重复发送相同请求会复用原结果。
+客服操作员通过 `WA_ADMIN_OPERATORS_JSON` 获得 `handoffs:read` 或 `handoffs:write` 权限。两步登录启用后，使用客服会话作为 Bearer 凭据访问管理 API。写请求带 `Idempotency-Key`，重复发送相同请求会复用原结果。
 
 | 操作 | 路径及请求 |
 | --- | --- |

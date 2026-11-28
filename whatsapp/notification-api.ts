@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createOperatorAuth, type AdminRedis, type Operator } from "./admin-auth.ts";
 import { adminUi } from "./admin-ui.ts";
 import type { Pool, PoolClient } from "pg";
 import { enqueueOrder, isOrderId, type CommerceClient } from "./commerce.ts";
@@ -14,14 +15,11 @@ import {
 } from "./queue.ts";
 import { uuidPattern } from "./receipts.ts";
 
-export const operatorPermissions = ["notifications:read", "notifications:write", "handoffs:read", "handoffs:write"] as const;
-type Permission = typeof operatorPermissions[number];
-export type Operator = { id: string; token: string; permissions: readonly Permission[] };
 type Options = {
   pool: Pool; queue: Queue; commerce: CommerceClient; internalToken: string; operators: readonly Operator[];
-  inbound?: ReturnType<typeof createInbound>; mute?: MuteCache;
+  inbound?: ReturnType<typeof createInbound>; mute?: MuteCache; adminRedis?: AdminRedis;
 };
-type Result = { status: number; body: Record<string, unknown> };
+type Result = { status: number; body: Record<string, unknown>; retryAfter?: number };
 type Resolution = {
   outcome: "accepted" | "delivered" | "not_sent" | "not_delivered";
   evidence: {
@@ -192,10 +190,10 @@ async function adminAction(options: Options, actor: Operator, id: string, action
 }
 
 const handoffPrefix = "/admin/whatsapp/handoffs";
+const supportPage = "/admin/whatsapp/ui";
 
-async function handoffRoute(request: IncomingMessage, response: ServerResponse, url: URL, options: Options, token: string): Promise<Result> {
+async function handoffRoute(request: IncomingMessage, response: ServerResponse, url: URL, options: Options, actor: Operator | undefined): Promise<Result> {
   if (!options.mute) return reject(404, "Not found");
-  const actor = token && options.operators.find(operator => constantTimeEqual(token, operator.token));
   if (!actor) return reject(401, "Authentication required");
   if (request.method !== "GET" && request.method !== "POST") return reject(405, "Method not allowed");
   if (!actor.permissions.includes(request.method === "GET" ? "handoffs:read" : "handoffs:write")) return reject(403, "Permission denied");
@@ -223,10 +221,20 @@ async function handoffRoute(request: IncomingMessage, response: ServerResponse, 
   return applyHandoffAction(options.pool, options.mute, id, actor.id, key, { action, reason, text: text.trim() });
 }
 
-async function route(request: IncomingMessage, response: ServerResponse, options: Options): Promise<Result> {
+async function route(request: IncomingMessage, response: ServerResponse, options: Options, auth: ReturnType<typeof createOperatorAuth>): Promise<Result> {
   const url = URL.parse(request.url ?? "/", "http://localhost");
   if (!url) return reject(400, "Invalid URL");
   const token = bearer(request);
+  if (url.pathname === supportPage && auth.passwordEnabled) {
+    if (request.method === "DELETE") return auth.logout(token);
+    if (request.method !== "POST") return reject(405, "Method not allowed");
+    if (request.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !== "application/json") {
+      return reject(415, "Content type must be application/json");
+    }
+    const body = await jsonBody(request, response);
+    if (body?.challenge !== undefined) return auth.verifyToken(body.challenge, body.operatorToken);
+    return auth.login(body?.username, body?.password);
+  }
   if (url.pathname === "/internal/order-confirmations") {
     if (!token || !constantTimeEqual(token, options.internalToken)) return reject(401, "Authentication required");
     if (request.method !== "POST") return reject(405, "Method not allowed");
@@ -244,11 +252,11 @@ async function route(request: IncomingMessage, response: ServerResponse, options
     return options.inbound.lookup(token, await jsonBody(request, response));
   }
   if (url.pathname === handoffPrefix || url.pathname.startsWith(`${handoffPrefix}/`)) {
-    return handoffRoute(request, response, url, options, token);
+    return handoffRoute(request, response, url, options, await auth.authenticate(token));
   }
   const prefix = "/admin/whatsapp/notifications";
   if (url.pathname !== prefix && !url.pathname.startsWith(`${prefix}/`)) return reject(404, "Not found");
-  const actor = token && options.operators.find(operator => constantTimeEqual(token, operator.token));
+  const actor = await auth.authenticate(token);
   if (!actor) return reject(401, "Authentication required");
   if (request.method !== "GET" && request.method !== "POST") return reject(405, "Method not allowed");
   const permission = request.method === "GET" ? "notifications:read" : "notifications:write";
@@ -265,9 +273,10 @@ async function route(request: IncomingMessage, response: ServerResponse, options
 }
 
 export function createNotificationServer(options: Options) {
+  const auth = createOperatorAuth(options.operators, options.adminRedis);
   return createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (request, response) => {
     const url = URL.parse(request.url ?? "/", "http://localhost");
-    if (url?.pathname === "/admin/whatsapp/ui" && request.method === "GET") {
+    if (url?.pathname === supportPage && request.method === "GET") {
       response.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
@@ -275,15 +284,16 @@ export function createNotificationServer(options: Options) {
         "x-content-type-options": "nosniff",
         "referrer-policy": "no-referrer",
       });
-      response.end(adminUi);
+      response.end(adminUi(auth.passwordEnabled));
       return;
     }
     const send = (result: Result) => {
       if (response.destroyed) return;
+      if (result.retryAfter !== undefined) response.setHeader("retry-after", result.retryAfter);
       response.writeHead(result.status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
       response.end(JSON.stringify(result.body));
     };
-    void route(request, response, options).then(send, () => {
+    void route(request, response, options, auth).then(send, () => {
       console.error("WhatsApp notification request failed");
       send(reject(503, "Notification service temporarily unavailable"));
     });
