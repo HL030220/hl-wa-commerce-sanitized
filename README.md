@@ -26,7 +26,7 @@
 
 ## 本地启动
 
-升级已有部署时，将外部配置更新为 `HL_LOCAL_HTTP`、`HL_BACKEND_URL` 和 `HL_PUBLISHABLE_KEY`，沿用原值，再重建并重启商城和后台。后台启动时会自动更新框架默认的店铺名称。
+升级已有部署时，将外部配置更新为 `HL_LOCAL_HTTP`、`HL_BACKEND_URL` 和 `HL_PUBLISHABLE_KEY`，沿用原值，再重建并重启商城和后台。由于后台入口 `index.html` 在服务启动时载入内存，仅替换运行容器内的静态文件不会生效，必须通过重建或重启 `commerce` 容器加载新构建产物。已有生产库日常重启或仅更新界面时，建议在 `.env` 中设置 `HL_RUN_MIGRATIONS=false` 与 `HL_RUN_SEED=false`，避免每次启动重复执行迁移和演示种子；确需变更表结构或演示数据时再显式执行一次性命令。后台启动时若启用演示种子会自动更新框架默认的店铺名称。
 
 准备支持 Linux 容器的 Docker 和 Docker Compose。在项目根目录用 PowerShell 7 生成本地配置。首次生成后保留 `.env`，使数据库密码和结账签名密钥在重启后保持一致。
 

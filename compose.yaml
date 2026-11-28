@@ -55,6 +55,8 @@ services:
       ADMIN_CORS: ${ADMIN_CORS:-http://localhost:9000,http://127.0.0.1:9000}
       AUTH_CORS: ${AUTH_CORS:-http://localhost:9000,http://127.0.0.1:9000,http://localhost:3000,http://127.0.0.1:3000}
       HL_LOCAL_HTTP: ${HL_LOCAL_HTTP:-true}
+      HL_RUN_MIGRATIONS: ${HL_RUN_MIGRATIONS:-true}
+      HL_RUN_SEED: ${HL_RUN_SEED:-true}
       STOREFRONT_KEY_FILE: /storefront-key/publishable-key
       NODE_ENV: production
       PORT: "9000"
