@@ -27,7 +27,7 @@ test("客服台静态页面只提供空壳，数据接口仍需令牌", async ()
     assert.match(html, /crypto\.randomUUID\(\)/);
     assert.match(html, /<html lang="en">/);
     assert.match(html, /WhatsApp Support Console/);
-    assert.match(html, /<input id="auto" type="checkbox" checked>Auto-refresh every 4s/);
+    assert.match(html, /<input id="auto" type="checkbox" checked>Auto-refresh · 4s/);
     assert.match(html, /<form id="tokenLogin"/);
     assert.doesNotMatch(html, /<form id="accountLogin"/);
     assert.doesNotMatch(html, /[\u4e00-\u9fff]/);
