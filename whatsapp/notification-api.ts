@@ -208,12 +208,24 @@ async function handoffRoute(request: IncomingMessage, response: ServerResponse, 
     return id ? getHandoff(options.pool, id, Number(limit), Number(offset))
       : listHandoffs(options.pool, status, Number(limit), Number(offset));
   }
-  if (!id || request.method !== "POST" || (action !== "reply" && action !== "close")) return reject(404, "Not found");
+  if (!id || request.method !== "POST" || (action !== "reply" && action !== "close" && action !== "note")) return reject(404, "Not found");
   const key = boundedText(request.headers["idempotency-key"], 200);
   const body = await jsonBody(request, response);
+  const supportNote = body?.supportNote;
+  if (action === "note" || (action === "close" && supportNote !== undefined)) {
+    if (typeof supportNote !== "string" || supportNote.length > 500 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(supportNote)) {
+      return reject(400, "Internal note must be text of at most 500 characters");
+    }
+    if (action === "note") {
+      if (!key) return reject(400, "An idempotency key is required");
+      return applyHandoffAction(options.pool, options.mute, id, actor.id, key, { action, supportNote: supportNote.trim() });
+    }
+  }
   const reason = boundedText(body?.reason, 500);
   if (!key || !reason) return reject(400, "An idempotency key and reason are required");
-  if (action === "close") return applyHandoffAction(options.pool, options.mute, id, actor.id, key, { action, reason });
+  if (action === "close") return applyHandoffAction(options.pool, options.mute, id, actor.id, key, {
+    action, reason, supportNote: typeof supportNote === "string" ? supportNote.trim() : undefined,
+  });
   const text = body?.text;
   if (typeof text !== "string" || !text.trim() || text.length > 4000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) {
     return reject(400, "Valid reply text is required");

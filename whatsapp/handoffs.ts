@@ -6,6 +6,7 @@ import type { InboundTextEvent } from "./providers/types.ts";
 import { cancelQueuedAi, enqueueConversationText } from "./queue.ts";
 
 export const handoffText = "You have been connected to a human support agent. Please wait a moment, or leave a message describing your issue. To return to self-service order lookup at any time, reply \"0\" or \"AI\".";
+export const defaultCloseReason = "Operator resumed AI handling via support console";
 
 export type InboundRecord = {
   id: string;
@@ -36,12 +37,26 @@ export async function openHandoff(client: PoolClient, record: InboundRecord, rea
 }
 
 type Handoff = { id: string; conversation_key: string; status: string; trigger_event_id: string };
-type HandoffAction = { action: "reply"; reason: string; text: string } | { action: "close"; reason: string };
+type HandoffAction = { action: "reply"; reason: string; text: string }
+  | { action: "close"; reason: string; supportNote?: string }
+  | { action: "note"; supportNote: string };
 type Result = { status: number; body: Record<string, unknown> };
 const reject = (status: number, error: string): Result => ({ status, body: { error } });
 const columns = `h.id, h.conversation_key, h.status, h.reason, h.version,
   h.opened_at, h.closed_at, h.closed_by, e.provider, e.account_id`;
 const closedResult = (id: string): Result => ({ status: 200, body: { id, status: "closed" } });
+
+// 备注跟随会话。旧版客服台将手填的关闭备注存为审计原因，默认关闭原因和自动关闭不参与。
+const latestSupportNote = `
+  SELECT CASE WHEN a.evidence ? 'support_note' THEN a.evidence->>'support_note' ELSE a.reason END AS text,
+    a.actor_id, a.created_at
+  FROM wa_handoffs history JOIN wa_admin_actions a ON a.target_id = history.id
+  WHERE history.conversation_key = h.conversation_key
+    AND a.action IN ('handoff_note', 'handoff_close')
+    AND a.result->>'status' = '200'
+    AND (a.action = 'handoff_note' OR (a.action = 'handoff_close' AND history.closed_by = a.actor_id
+      AND (a.evidence ? 'support_note' OR a.reason <> '${defaultCloseReason}')))
+  ORDER BY a.created_at DESC, a.target_id DESC, a.actor_id DESC, a.idempotency_key DESC LIMIT 1`;
 
 async function closeHandoff(
   client: PoolClient, id: string, conversationKey: string, closedBy: string, timeoutEventId?: string,
@@ -97,12 +112,14 @@ export async function listHandoffs(pool: Pool, status: string, limit: number, of
     `SELECT ${columns},
        CASE WHEN e.normalized_payload->>'senderE164' ~ '^[+][1-9][0-9]{6,14}$'
          THEN left(e.normalized_payload->>'senderE164', 3) || '******' || right(e.normalized_payload->>'senderE164', 4)
-       END AS recipient_hint, latest.preview AS last_message_preview
+       END AS recipient_hint, latest.preview AS last_message_preview,
+       COALESCE(note.text <> '', false) AS has_support_note
      FROM wa_handoffs h JOIN wa_webhook_events e ON e.id = h.trigger_event_id
      LEFT JOIN LATERAL (
        SELECT left(normalized_payload->>'text', 60) AS preview FROM wa_webhook_events
        WHERE conversation_key = h.conversation_key AND type = 'inbound_text' ORDER BY id DESC LIMIT 1
      ) latest ON true
+     LEFT JOIN LATERAL (${latestSupportNote}) note ON true
      WHERE ($1 = 'all' OR h.status = $1) ORDER BY h.opened_at DESC, h.id DESC LIMIT $2 OFFSET $3`, [status, limit, offset],
   );
   return { status: 200, body: { handoffs: rows } };
@@ -112,7 +129,9 @@ export async function getHandoff(pool: Pool, id: string, limit: number, offset: 
   return transaction(pool, async (client) => {
     await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const { rows: [handoff] } = await client.query<Handoff>(
-      `SELECT ${columns} FROM wa_handoffs h JOIN wa_webhook_events e ON e.id = h.trigger_event_id WHERE h.id = $1`, [id],
+      `SELECT ${columns}, CASE WHEN note.text <> '' THEN to_jsonb(note) END AS support_note
+       FROM wa_handoffs h JOIN wa_webhook_events e ON e.id = h.trigger_event_id
+       LEFT JOIN LATERAL (${latestSupportNote}) note ON true WHERE h.id = $1`, [id],
     );
     if (!handoff) return reject(404, "Handoff not found");
     const { rows: messages } = await client.query(
@@ -127,7 +146,7 @@ export async function getHandoff(pool: Pool, id: string, limit: number, offset: 
     );
     const { rows: audit } = await client.query(
       `SELECT actor_id, action, reason, result, created_at FROM wa_admin_actions
-       WHERE target_id = $1 AND action IN ('handoff_reply', 'handoff_close') ORDER BY created_at, actor_id, idempotency_key`, [id],
+       WHERE target_id = $1 AND action IN ('handoff_reply', 'handoff_close', 'handoff_note') ORDER BY created_at, actor_id, idempotency_key`, [id],
     );
     return { status: 200, body: { ...handoff, messages, audit } };
   });
@@ -152,7 +171,9 @@ export async function applyHandoffAction(pool: Pool, mute: MuteCache, id: string
 
     let result: Result;
     let syncKey: string | undefined;
-    if (handoff.status !== "open") {
+    if (input.action === "note") {
+      result = { status: 200, body: { id } };
+    } else if (handoff.status !== "open") {
       result = reject(409, "Handoff is closed");
     } else if (input.action === "close") {
       await closeHandoff(client, id, conversationKey, actorId);
@@ -174,9 +195,13 @@ export async function applyHandoffAction(pool: Pool, mute: MuteCache, id: string
         result = { status: 202, body: { taskId, status: "pending" } };
       }
     }
+    const supportNote = input.action === "reply" ? undefined : input.supportNote;
+    const reason = input.action === "note"
+      ? (input.supportNote ? "Operator saved internal note" : "Operator cleared internal note") : input.reason;
     await client.query(
-      `INSERT INTO wa_admin_actions (actor_id, action, target_id, idempotency_key, request_fingerprint, reason, result)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`, [...scope, fingerprint, input.reason, result],
+      `INSERT INTO wa_admin_actions (actor_id, action, target_id, idempotency_key, request_fingerprint, reason, result, evidence, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, clock_timestamp())`,
+      [...scope, fingerprint, reason, result, supportNote === undefined ? null : { support_note: supportNote }],
     );
     return { result, syncKey };
   });

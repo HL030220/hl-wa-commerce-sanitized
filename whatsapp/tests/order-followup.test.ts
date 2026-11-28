@@ -8,7 +8,7 @@ import { Pool } from "pg";
 import { createCommerceClient } from "../commerce.ts";
 import { createMuteCache } from "../conversations.ts";
 import { createPostgresWebhookStore } from "../db.ts";
-import { handoffText } from "../handoffs.ts";
+import { defaultCloseReason, handoffText } from "../handoffs.ts";
 import { createClassifier, createInbound, resumeText } from "../inbound.ts";
 import { createNotificationServer } from "../notification-api.ts";
 import { createProviderRegistry } from "../providers/factory.ts";
@@ -100,8 +100,12 @@ async function checkOrderFollowup(t: TestContext, channel: "evolution" | "meta_c
   const handler = createInbound(pool, mute, commerce.lookupOrder, workflow);
   const webhook = createWebhookServer(registry.active, createPostgresWebhookStore(pool));
   const operator = randomUUID();
+  const nextOperator = randomUUID();
   const management = createNotificationServer({ pool, queue, commerce, internalToken: randomUUID(), inbound: handler, mute,
-    operators: [{ id: "test-agent", token: operator, permissions: ["handoffs:read", "handoffs:write"] }],
+    operators: [
+      { id: "test-agent", token: operator, permissions: ["handoffs:read", "handoffs:write"] },
+      { id: "next-agent", token: nextOperator, permissions: ["handoffs:read"] },
+    ],
   });
   servers.push(webhook, management);
   const callback = `${await listen(webhook)}${webhookPaths[channel]}`;
@@ -353,6 +357,69 @@ async function checkOrderFollowup(t: TestContext, channel: "evolution" | "meta_c
     assert.equal(await handler.runOnce(), true);
     await sent(owner, statusText);
     assert.equal(classified.length, before);
+  });
+
+  await t.test("内部备注跨接管保存，同事能读到，其他客户和对外消息不包含备注", async () => {
+    const reader = { authorization: `Bearer ${nextOperator}` };
+    const writer = { authorization: `Bearer ${operator}` };
+    const detail = async (id: string) => {
+      const response = await fetch(`${handoffs}/${id}`, { headers: reader });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const post = (id: string, action: string, body: object, headers = writer, key = randomUUID()) =>
+      fetch(`${handoffs}/${id}/${action}`, {
+        method: "POST", headers: { ...headers, "content-type": "application/json", "idempotency-key": key },
+        body: JSON.stringify(body),
+      });
+    const readList = async (status: string) => (await (await fetch(`${handoffs}?status=${status}`, { headers: reader })).json()).handoffs;
+    const closed = await readList("closed");
+    const oldId = closed.find((entry: { reason: string }) => entry.reason === "human_requested").id;
+    const otherId = closed.find((entry: { recipient_hint: string }) => entry.recipient_hint === "+60******6780").id;
+    assert.equal((await detail(oldId)).support_note.text, "测试完成");
+    assert.equal((await detail(otherId)).support_note, null);
+
+    const open = async () => {
+      await receive(owner, "human agent");
+      assert.equal(await handler.runPriority(), true);
+      await sent(owner, handoffText);
+      const [entry] = await readList("open");
+      return entry;
+    };
+    const entry = await open();
+    assert.notEqual(entry.id, oldId);
+    assert.equal(entry.has_support_note, true);
+    assert.equal((await detail(entry.id)).support_note.text, "测试完成");
+
+    const supportNote = "待核对付款\n请联系客户确认";
+    const writesBefore = gateway.requests.length;
+    assert.equal((await post(entry.id, "note", { supportNote }, reader)).status, 403);
+    assert.equal((await post(entry.id, "note", { supportNote: "a".repeat(501) })).status, 400);
+    const key = randomUUID();
+    assert.equal((await post(entry.id, "note", { supportNote }, writer, key)).status, 200);
+    assert.equal((await post(entry.id, "note", { supportNote }, writer, key)).status, 200);
+    assert.equal((await post(entry.id, "note", { supportNote: "其他内容" }, writer, key)).status, 409);
+    const saved = await detail(entry.id);
+    assert.equal(saved.support_note.text, supportNote);
+    assert.equal(saved.support_note.actor_id, "test-agent");
+    assert.ok(saved.support_note.created_at);
+    assert.ok(saved.messages.every((message: { text: string }) => message.text !== supportNote));
+    assert.equal(await queue.runOnce(), false);
+    assert.equal(gateway.requests.length, writesBefore);
+
+    const draft = "付款已核对，等待仓库发货";
+    assert.equal((await post(entry.id, "close", { reason: defaultCloseReason, supportNote: draft })).status, 200);
+    assert.equal((await post(entry.id, "close", { reason: defaultCloseReason, supportNote: "关闭失败的备注" })).status, 409);
+    const reopened = await open();
+    assert.notEqual(reopened.id, entry.id);
+    assert.equal(reopened.has_support_note, true);
+    assert.equal((await detail(reopened.id)).support_note.text, draft);
+    assert.equal((await detail(otherId)).support_note, null);
+    assert.equal((await post(reopened.id, "close", { reason: defaultCloseReason })).status, 200);
+    assert.equal((await detail(reopened.id)).support_note.text, draft);
+    assert.equal((await post(reopened.id, "note", { supportNote: "" })).status, 200);
+    assert.equal((await detail(oldId)).support_note, null);
+    assert.equal((await readList("closed")).find((item: { id: string }) => item.id === reopened.id).has_support_note, false);
   });
 
   await t.test("未发出、已消费或已过期的追问不能触发续答", async () => {

@@ -1,3 +1,5 @@
+import { defaultCloseReason } from "./handoffs.ts";
+
 // 消息区使用消息 ID 恢复阅读位置，包括接口移除最旧消息的情况。
 export const adminUi = (passwordEnabled: boolean) => `<!doctype html>
 <html lang="en">
@@ -152,10 +154,33 @@ main {
   align-self: stretch;
   margin-bottom: 0;
 }
-.chat .toolbar input {
-  flex: 1 1 120px;
-  min-width: 0;
-  max-width: 210px;
+.support-note {
+  width: 100%;
+  padding: 4px 10px;
+  border: 1px solid #e5d6a2;
+  border-radius: 8px;
+  background: #fff8df;
+}
+.support-note .toolbar {
+  justify-content: space-between;
+}
+.support-note .support-note-actions {
+  justify-content: flex-end;
+}
+.support-note .toolbar button {
+  padding: 4px 8px;
+}
+.support-note-text {
+  max-height: 5em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.support-note form[hidden] {
+  display: none;
+}
+.support-note textarea {
+  min-height: 54px;
 }
 .messages {
   flex: 1;
@@ -461,6 +486,7 @@ function renderList(items) {
         value(item.recipient_hint) || "Number unavailable",
         reasons[item.reason] || value(item.reason),
         item.status === "open" ? "Waiting " + waiting(item.opened_at) : "Closed",
+        item.has_support_note ? "Internal note" : "",
         value(item.last_message_preview)
       ].filter(Boolean).join(" · ");
     } else {
@@ -493,7 +519,7 @@ function button(text, handler, cls) {
   b.addEventListener("click", handler);
   return b;
 }
-async function action(path, body, success) {
+async function action(path, body, success, { latest = true, confirmation = "Action completed" } = {}) {
   if (state.busy)
     return;
   ++state.generation;
@@ -503,7 +529,7 @@ async function action(path, body, success) {
   try {
     await request(path, body);
     success?.();
-    message = "Action completed";
+    message = confirmation;
     succeeded = true;
   }
   catch (e) {
@@ -512,21 +538,68 @@ async function action(path, body, success) {
   finally {
     setBusy(false);
   }
-  await refresh({ latest: succeeded, forceDetail: succeeded });
+  await refresh({ latest: succeeded && latest, forceDetail: succeeded });
   feedback(message);
 }
 function createChat(id) {
   const root = node("div", undefined, "chat");
   const heading = line(root);
-  const bar = node("div", undefined, "toolbar");
-  const note = node("input");
-  note.placeholder = "Close note (optional)";
-  note.maxLength = 500;
   const resource = base() + "/" + encodeURIComponent(id);
-  const close = button("Unmute & Resume AI", () => void action(resource + "/close", {
-    reason: note.value.trim() || "Operator resumed AI handling via support console"
-  }, () => { note.value = ""; }), "primary");
-  bar.append(note, close);
+  const note = node("section", undefined, "support-note");
+  note.setAttribute("aria-label", "Internal note");
+  const noteHeader = node("div", undefined, "toolbar");
+  const noteText = node("div", undefined, "support-note-text");
+  const noteAuthor = node("small", undefined, "muted");
+  const noteForm = node("form");
+  const noteInput = node("textarea");
+  noteInput.setAttribute("aria-label", "Internal note for support staff");
+  noteInput.rows = 2;
+  noteInput.maxLength = 500;
+  let savedNote = "", noteAtEditStart = "";
+  const editNote = button("Add note", () => {
+    noteAtEditStart = savedNote;
+    noteInput.value = savedNote;
+    noteForm.hidden = false;
+    editNote.hidden = true;
+    noteInput.focus();
+  });
+  function endNoteEdit() {
+    noteForm.hidden = true;
+    editNote.hidden = false;
+  }
+  endNoteEdit();
+  const noteActions = node("div", undefined, "toolbar");
+  const saveNote = node("button", "Save note", "primary");
+  saveNote.type = "submit";
+  noteActions.append(saveNote, button("Cancel", endNoteEdit));
+  noteForm.append(noteInput, noteActions);
+  noteForm.addEventListener("submit", event => {
+    event.preventDefault();
+    const supportNote = noteInput.value.trim();
+    if (supportNote === noteAtEditStart) {
+      endNoteEdit();
+      return;
+    }
+    void action(resource + "/note", { supportNote }, endNoteEdit, {
+      latest: false, confirmation: supportNote ? "Internal note saved" : "Internal note cleared"
+    });
+  });
+  function updateNote(data) {
+    savedNote = value(data?.text);
+    if (noteText.textContent !== savedNote) noteText.textContent = savedNote;
+    const author = data ? [data.actor_id, stamp(data.created_at)].filter(Boolean).join(" · ") : "";
+    if (noteAuthor.textContent !== author) noteAuthor.textContent = author;
+    editNote.textContent = savedNote ? "Edit note" : "Add note";
+  }
+  const close = button("Unmute & Resume AI", () => {
+    const body = { reason: ${JSON.stringify(defaultCloseReason)} };
+    if (!noteForm.hidden && noteInput.value.trim() !== noteAtEditStart) body.supportNote = noteInput.value.trim();
+    void action(resource + "/close", body, endNoteEdit);
+  }, "primary");
+  const noteHeaderActions = node("div", undefined, "toolbar support-note-actions");
+  noteHeaderActions.append(editNote, close);
+  noteHeader.append(node("strong", "Internal note"), noteHeaderActions);
+  note.append(noteHeader, noteText, noteAuthor, noteForm);
   const stream = node("div", undefined, "messages");
   stream.tabIndex = 0;
   stream.setAttribute("aria-label", "Conversation messages");
@@ -553,9 +626,9 @@ function createChat(id) {
       submit();
     }
   });
-  root.append(bar, stream, audit, reply, send);
+  root.append(note, stream, audit, reply, send);
   $("detail").replaceChildren(root);
-  return { id, heading, close, stream, auditEntries, reply, send, messages: "", audit: "" };
+  return { id, heading, close, stream, auditEntries, reply, send, updateNote, messages: "", audit: "" };
 }
 function renderHandoff(data, latest) {
   if (!chat || chat.id !== data.id) {
@@ -565,6 +638,7 @@ function renderHandoff(data, latest) {
   const provider = data.provider === "meta_cloud" ? "Meta" : data.provider === "evolution" ? "Evolution" : value(data.provider);
   chat.heading.textContent = [provider, reasons[data.reason] || value(data.reason), value(data.status)].join(" · ");
   chat.close.disabled = chat.reply.disabled = chat.send.disabled = data.status !== "open";
+  chat.updateNote(data.support_note);
   const audit = data.audit || [];
   const auditSnapshot = JSON.stringify(audit);
   if (auditSnapshot !== chat.audit) {

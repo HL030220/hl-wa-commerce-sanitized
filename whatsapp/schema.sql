@@ -135,6 +135,9 @@ CREATE TABLE IF NOT EXISTS wa_handoffs (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS wa_handoffs_open_idx ON wa_handoffs (conversation_key) WHERE status = 'open';
 CREATE INDEX IF NOT EXISTS wa_handoffs_recent_idx ON wa_handoffs (opened_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS wa_handoffs_conversation_idx ON wa_handoffs (conversation_key);
+CREATE INDEX IF NOT EXISTS wa_admin_handoff_notes_idx ON wa_admin_actions (target_id)
+  WHERE action IN ('handoff_note', 'handoff_close');
 CREATE INDEX IF NOT EXISTS wa_conversations_mute_due_idx ON wa_conversations (reconcile_mute_at)
   WHERE reconcile_mute_at IS NOT NULL;
 
