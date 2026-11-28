@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Storefront from "../storefront";
 
 export const metadata: Metadata = {
-  title: "Checkout | Everyday Goods MY",
+  title: "Checkout | HL",
   description: "Enter your delivery details and pay in Malaysian ringgit.",
 };
 

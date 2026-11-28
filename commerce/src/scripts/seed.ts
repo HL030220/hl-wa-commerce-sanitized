@@ -1,11 +1,32 @@
 import { ExecArgs } from "@medusajs/framework/types"
 import { ContainerRegistrationKeys, Modules, ProductStatus } from "@medusajs/framework/utils"
 import { createWorkflow, transform, WorkflowResponse } from "@medusajs/framework/workflows-sdk"
-import { createApiKeysWorkflow, createInventoryLevelsWorkflow, createProductsWorkflow, createRegionsWorkflow, createSalesChannelsWorkflow, createShippingOptionsWorkflow, createShippingProfilesWorkflow, createStockLocationsWorkflow, createTaxRegionsWorkflow, linkSalesChannelsToApiKeyWorkflow, linkSalesChannelsToStockLocationWorkflow, updateStoresStep, updateStoresWorkflow } from "@medusajs/medusa/core-flows"
+import { batchLinkProductsToCategoryWorkflow, createApiKeysWorkflow, createInventoryLevelsWorkflow, createProductCategoriesWorkflow, createProductsWorkflow, createRegionsWorkflow, createSalesChannelsWorkflow, createShippingOptionsWorkflow, createShippingProfilesWorkflow, createStockLocationsWorkflow, createTaxRegionsWorkflow, linkSalesChannelsToApiKeyWorkflow, linkSalesChannelsToStockLocationWorkflow, updateStoresStep, updateStoresWorkflow } from "@medusajs/medusa/core-flows"
 import { writeFile } from "node:fs/promises"
 import { updateRegionsWorkflow } from "@medusajs/medusa/core-flows"
 import { DEMO_PROVIDER, paymentConfig, STRIPE_PROVIDER } from "../lib/payment-config"
 import { ensureStripeReconciliationSchema, type ReconcileQueryRunner } from "../lib/stripe-reconciliation"
+
+const demoCatalog = [
+  { name: "Coffee", handle: "coffee", products: [
+    { handle: "demo-coffee", title: "Malaysian Coffee", price: 25 },
+    { handle: "demo-ipoh-white-coffee", title: "Ipoh White Coffee", price: 28 },
+    { handle: "demo-dark-roast-coffee", title: "Dark Roast Coffee Beans", price: 32 },
+    { handle: "demo-drip-bag-coffee", title: "Drip Bag Coffee", price: 24 },
+  ] },
+  { name: "Tea", handle: "tea", products: [
+    { handle: "demo-tea", title: "Local Tea", price: 18 },
+    { handle: "demo-cameron-highlands-tea", title: "Cameron Highlands Black Tea", price: 24 },
+    { handle: "demo-jasmine-green-tea", title: "Jasmine Green Tea", price: 22 },
+    { handle: "demo-pandan-lemongrass-tea", title: "Pandan Lemongrass Tea", price: 20 },
+  ] },
+  { name: "Cups & Brewing", handle: "cups-and-brewing", products: [
+    { handle: "demo-mug", title: "Ceramic Mug", price: 35 },
+    { handle: "demo-cork-coasters", title: "Cork Coasters", price: 16 },
+    { handle: "demo-steel-tea-infuser", title: "Stainless Steel Tea Infuser", price: 26 },
+    { handle: "demo-glass-teapot", title: "Glass Teapot", price: 58 },
+  ] },
+]
 
 const currencies = createWorkflow("seed-myr-currencies", (input: { store_id: string }) => {
   const data = transform({ input }, ({ input }) => ({ selector: { id: input.store_id }, update: { supported_currencies: [{ currency_code: "myr", is_default: true }] } }))
@@ -18,6 +39,7 @@ export default async function seed({ container }: ExecArgs) {
   const query = container.resolve(ContainerRegistrationKeys.QUERY)
   const link = container.resolve(ContainerRegistrationKeys.LINK)
   const logger = container.resolve(ContainerRegistrationKeys.LOGGER)
+  const productService = container.resolve(Modules.PRODUCT)
   const fulfillment = container.resolve(Modules.FULFILLMENT)
   const storeService = container.resolve(Modules.STORE)
   const channelService = container.resolve(Modules.SALES_CHANNEL)
@@ -72,11 +94,48 @@ export default async function seed({ container }: ExecArgs) {
   if (!key.sales_channels?.some((x: any) => x.id === channel.id)) await linkSalesChannelsToApiKeyWorkflow(container).run({ input: { id: key.id, add: [channel.id] } })
   if (process.env.STOREFRONT_KEY_FILE) await writeFile(process.env.STOREFRONT_KEY_FILE, key.token, "utf8")
   logger.info(`Publishable API key: ${key.token}`)
-  for (const item of [{ handle: "demo-coffee", title: "Malaysian Coffee", price: 25 }, { handle: "demo-tea", title: "Local Tea", price: 18 }, { handle: "demo-mug", title: "Ceramic Mug", price: 35 }]) {
-    const { data: existing } = await query.graph({ entity: "product", fields: ["id"], filters: { handle: item.handle } })
-    if (!existing.length) await createProductsWorkflow(container).run({ input: { products: [{ title: item.title, handle: item.handle, status: ProductStatus.PUBLISHED, shipping_profile_id: profile.id, options: [{ title: "Size", values: ["Standard"] }], variants: [{ title: "Standard", sku: item.handle.toUpperCase(), options: { Size: "Standard" }, prices: [{ amount: item.price, currency_code: "myr" }] }], sales_channels: [{ id: channel.id }] }] } })
+  for (const group of demoCatalog) {
+    let [category] = await productService.listProductCategories({ handle: group.handle })
+    if (!category) {
+      const created = await createProductCategoriesWorkflow(container).run({
+        input: { product_categories: [{ name: group.name, handle: group.handle, is_active: true, is_internal: false }] },
+      })
+      category = created.result[0]
+    }
+
+    const handles = group.products.map(({ handle }) => handle)
+    const existing = await productService.listProducts({ handle: handles }, { relations: ["categories"] })
+    const existingHandles = new Set(existing.map(({ handle }) => handle))
+    const missing = group.products.filter(({ handle }) => !existingHandles.has(handle))
+
+    if (missing.length) {
+      await createProductsWorkflow(container).run({
+        input: { products: missing.map(({ title, handle, price }) => ({
+          title,
+          handle,
+          status: ProductStatus.PUBLISHED,
+          shipping_profile_id: profile.id,
+          category_ids: [category.id],
+          options: [{ title: "Size", values: ["Standard"] }],
+          variants: [{
+            title: "Standard", sku: handle.toUpperCase(), options: { Size: "Standard" },
+            prices: [{ amount: price, currency_code: "myr" }],
+          }],
+          sales_channels: [{ id: channel.id }],
+        })) },
+      })
+    }
+
+    // 给旧演示商品补分类，保留原商品、规格和已配置的其他分类。
+    const unlinked = existing.filter((product) => !product.categories?.some(({ id }) => id === category.id))
+    if (unlinked.length) {
+      await batchLinkProductsToCategoryWorkflow(container).run({
+        input: { id: category.id, add: unlinked.map(({ id }) => id) },
+      })
+    }
   }
-  const { data: products } = await query.graph({ entity: "product", fields: ["variants.inventory_items.inventory_item_id"], filters: { handle: ["demo-coffee", "demo-tea", "demo-mug"] } })
+  const demoHandles = demoCatalog.flatMap(({ products }) => products.map(({ handle }) => handle))
+  const { data: products } = await query.graph({ entity: "product", fields: ["variants.inventory_items.inventory_item_id"], filters: { handle: demoHandles } })
   const itemIds = products.flatMap((p: any) => p.variants.flatMap((v: any) => v.inventory_items.map((i: any) => i.inventory_item_id)))
   const { data: levels } = await query.graph({ entity: "inventory_level", fields: ["inventory_item_id"], filters: { location_id: location.id } })
   const missing = itemIds.filter((id: string) => !levels.some((level: any) => level.inventory_item_id === id))

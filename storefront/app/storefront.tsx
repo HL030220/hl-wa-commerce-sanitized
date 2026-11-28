@@ -3,19 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import StripePayment from "./checkout/stripe-payment";
 import WhatsAppActivation from "./whatsapp-activation";
+import Catalog, { type Product } from "./catalog";
 
-type Variant = {
-  id: string;
-  title: string;
-  calculated_price?: { calculated_amount?: number };
-};
-type Product = {
-  id: string;
-  title: string;
-  description?: string;
-  thumbnail?: string;
-  variants: Variant[];
-};
 type Item = {
   id: string;
   title: string;
@@ -70,9 +59,15 @@ const shopLinks = [
   ["Contact", "/#contact"],
 ] as const;
 
-function ShopLinks() {
+const homepageLinks = [
+  ["Shop", "/#shop"],
+  ["Shipping", "/#shipping"],
+  ["Contact", "/#contact"],
+] as const;
+
+function ShopLinks({ homepage = false }: { homepage?: boolean }) {
   return <nav className="shop-links" aria-label="Store navigation">
-    {shopLinks.map(([label, href]) => <a key={href} href={href}>{label}</a>)}
+    {(homepage ? homepageLinks : shopLinks).map(([label, href]) => <a key={href} href={href}>{label}</a>)}
   </nav>;
 }
 
@@ -469,8 +464,8 @@ export default function Storefront({
     <div className={`store-shell store-${step}`}>
       <header>
         <div className="header">
-          <a className="wordmark" href="/">Everyday Goods MY</a>
-          {(step === "shop" || step === "cart") && <ShopLinks />}
+          <a className="wordmark" href="/" aria-label="HL home">HL</a>
+          {(step === "shop" || step === "cart") && <ShopLinks homepage={step === "shop"} />}
           <a className="bag-link" href="/cart" aria-label={ready ? `Shopping bag, ${bagCount}` : "Shopping bag"}>
             <BagIcon />
             <span className="bag-link-label">Shopping bag</span>
@@ -494,38 +489,8 @@ export default function Storefront({
                 <p>Delivered across Malaysia</p>
               </div>
             </section>
-            <section id="shop" className="catalog" aria-labelledby="catalog-title">
-              <h2 id="catalog-title">Featured products</h2>
-              <p className={announcement ? "bag-announcement" : "visually-hidden"} role="status">{announcement}</p>
-              <div className="products">
-                {products.map((product) => (
-                  <article className="product card" key={product.id}>
-                    <div className="product-image">
-                      {product.thumbnail && <img src={product.thumbnail} alt="" width="480" height="384" decoding="async"
-                        onError={(event) => { event.currentTarget.hidden = true; }} />}
-                    </div>
-                    <div className="product-info">
-                      <h3>{product.title}</h3>
-                      {product.description && <p>{product.description}</p>}
-                      {product.variants.map((variant) => (
-                        <div className="variant" key={variant.id}>
-                          <div>
-                            <strong>{price(variant.calculated_price?.calculated_amount)}</strong>
-                            {product.variants.length > 1 && <small>{variant.title}</small>}
-                          </div>
-                          <button disabled={busy} aria-label={`Add to bag: ${product.title}${product.variants.length > 1 ? `, ${variant.title}` : ""}`}
-                            onClick={() => add(variant.id, product.title)}>
-                            Add to bag
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </article>
-                ))}
-              </div>
-              {!ready && <p className="muted" role="status">Loading products…</p>}
-              {ready && !error && !products.length && <p>No products are currently available.</p>}
-            </section>
+            <Catalog products={products} ready={ready} busy={busy} error={error}
+              announcement={announcement} price={price} onAdd={add} />
             {bagDetails && (
               <section className="card cart cart-full" aria-labelledby="shop-bag-title">
                 <div className="section-heading">
@@ -765,8 +730,12 @@ export default function Storefront({
         {step === "shop" && (
           <div className="store-info">
             <section id="about" aria-labelledby="about-title">
-              <h2 id="about-title">About Everyday Goods MY</h2>
+              <h2 id="about-title">About HL</h2>
               <p>Everyday essentials delivered across Malaysia.</p>
+            </section>
+            <section id="shipping" aria-labelledby="shipping-title">
+              <h2 id="shipping-title">Shipping</h2>
+              <p>Available shipping options and fees are shown at checkout.</p>
             </section>
             <section id="contact" aria-labelledby="contact-title">
               <h2 id="contact-title">Contact</h2>
@@ -774,7 +743,7 @@ export default function Storefront({
             </section>
           </div>
         )}
-        <p>Everyday Goods MY</p>
+        <p>HL</p>
       </footer>
     </div>
   );

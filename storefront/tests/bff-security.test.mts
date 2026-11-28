@@ -58,25 +58,37 @@ const envBase = {
   HL_LOCAL_HTTP: "true",
 } as unknown as NodeJS.ProcessEnv;
 
-test("商品目录优先使用商家图片，只为演示商品补充本地图", async (t) => {
+test("商品目录保留商家图片和分类，兼容旧商品并按预览顺序呈现演示款", async (t) => {
   const savedEnv = process.env;
   const savedFetch = global.fetch;
   process.env = { ...savedEnv, ...envBase, HL_PUBLISHABLE_KEY: "test-key" };
   t.after(() => { process.env = savedEnv; global.fetch = savedFetch; });
-  global.fetch = async (input) => String(input).endsWith("/regions")
-    ? Response.json({ regions: [{ id: "my", currency_code: "myr", countries: [{ iso_2: "my" }] }] })
-    : Response.json({ products: [
-        { id: "coffee", handle: "demo-coffee" },
-        { id: "tea", handle: "demo-tea", thumbnail: "https://shop.example.test/tea.webp" },
-        { id: "other", handle: "other" },
-      ] });
+  global.fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/regions")) {
+      return Response.json({ regions: [{ id: "my", currency_code: "myr", countries: [{ iso_2: "my" }] }] });
+    }
+    assert.equal(url.searchParams.get("fields"), "+variants.calculated_price,+*categories");
+    return Response.json({ products: [
+      { id: "other", handle: "other" },
+      { id: "tea", handle: "demo-tea", thumbnail: "https://shop.example.test/tea.webp" },
+      { id: "new", handle: "demo-glass-teapot", categories: [{ handle: "cups-and-brewing", metadata: { private: true } }] },
+      { id: "coffee", handle: "demo-coffee" },
+    ] });
+  };
 
   const result = await getCatalog();
   assert.equal(result.status, 200);
   const { products } = await result.json();
+  assert.deepEqual(products.map(({ id }) => id), ["coffee", "tea", "new", "other"]);
   assert.equal(products[0].thumbnail, "/images/malaysian-coffee.webp");
+  assert.deepEqual(products[0].categoryHandles, ["coffee"]);
   assert.equal(products[1].thumbnail, "https://shop.example.test/tea.webp");
-  assert.equal(products[2].thumbnail, undefined);
+  assert.equal(products[2].thumbnail, "/images/glass-teapot.webp");
+  assert.deepEqual(products[2].categoryHandles, ["cups-and-brewing"]);
+  assert.equal(products[2].categories, undefined);
+  assert.equal(products[3].thumbnail, undefined);
+  assert.deepEqual(products[3].categoryHandles, []);
 });
 
 test("广告配置留空时整条归因链路为 no-op，启用后将最后一次点击交给结账", async (t) => {
@@ -499,7 +511,8 @@ test("商城全部前端页面与交互组件统一使用英文界面，无中�
   assert.match(layout, /HL \| Everyday Goods/);
 
   const storefront = readFileSync(join(appDir, "storefront.tsx"), "utf8");
-  assert.match(storefront, /Add to bag/);
+  const catalog = readFileSync(join(appDir, "catalog.tsx"), "utf8");
+  assert.match(catalog, /Add to bag/);
   assert.match(storefront, /Proceed to checkout/);
   assert.doesNotMatch(storefront, /zh-MY|zh-CN/);
 });

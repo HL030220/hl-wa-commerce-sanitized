@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Storefront from "../storefront";
 
 export const metadata: Metadata = {
-  title: "Order Confirmation | Everyday Goods MY",
+  title: "Order Confirmation | HL",
   description: "View your order number and total.",
 };
 
