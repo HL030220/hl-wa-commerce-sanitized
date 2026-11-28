@@ -446,7 +446,7 @@ summary { cursor: pointer; }
 }
 .composer-actions {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
   align-items: center;
   gap: 12px;
   margin-top: 8px;
@@ -1059,10 +1059,8 @@ function createChat(id) {
   });
   const composer = node("div", undefined, "composer");
   const actions = node("div", undefined, "composer-actions");
-  const shortcut = node("span");
-  shortcut.append(node("kbd", "Enter"), " to send · ", node("kbd", "Ctrl"), " + ", node("kbd", "Enter"), " for a new line");
   send.append($("send-icon").content.cloneNode(true));
-  actions.append(shortcut, send);
+  actions.append(send);
   composer.append(reply, actions);
   root.append(note, stream, audit, composer);
   $("detail").replaceChildren(root);
