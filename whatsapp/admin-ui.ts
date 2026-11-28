@@ -1047,15 +1047,20 @@ function createChat(id) {
     }, () => { reply.value = ""; });
   }
   reply.addEventListener("keydown", e => {
-    if (e.ctrlKey && e.key === "Enter") {
+    if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+    if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
       e.preventDefault();
-      submit();
+      reply.setRangeText("\\n", reply.selectionStart, reply.selectionEnd, "end");
+      reply.dispatchEvent(new Event("input", { bubbles: true }));
+    } else if (!e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+      e.preventDefault();
+      if (!e.repeat && !send.disabled) submit();
     }
   });
   const composer = node("div", undefined, "composer");
   const actions = node("div", undefined, "composer-actions");
   const shortcut = node("span");
-  shortcut.append(node("kbd", "Ctrl"), " + ", node("kbd", "Enter"), " to send");
+  shortcut.append(node("kbd", "Enter"), " to send · ", node("kbd", "Ctrl"), " + ", node("kbd", "Enter"), " for a new line");
   send.append($("send-icon").content.cloneNode(true));
   actions.append(shortcut, send);
   composer.append(reply, actions);

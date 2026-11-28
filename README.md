@@ -322,7 +322,7 @@ unset wa_support_password
 
 客服台默认每 4 秒刷新，正在输入的草稿和翻阅历史的位置会保留。点击 `Refresh` 可跳到最新消息。
 
-- 在 `Human Handoffs` 标签页查看排队会话、消息状态和操作审计。输入回复后可按 `Ctrl+Enter` 或点击 `Send reply` 发送，或点击 `Unmute & Resume AI` 关闭接管。
+- 在 `Human Handoffs` 标签页查看排队会话、消息状态和操作审计。输入回复后可按 `Enter` 或点击 `Send reply` 发送，按 `Ctrl+Enter` 换行，或点击 `Unmute & Resume AI` 关闭接管。
 - 在 `Notifications & Retries` 标签页按状态查看任务。可补发的失败任务可以点击 `Retry delivery` 重新入队，未知状态须先填写核查结论和可追溯证据并提交 `Submit resolution`。权限分别由 `notifications:read` 和 `notifications:write` 控制。
 
 客服操作员通过 `WA_ADMIN_OPERATORS_JSON` 获得 `handoffs:read` 或 `handoffs:write` 权限。两步登录启用后，使用客服会话作为 Bearer 凭据访问管理 API。写请求带 `Idempotency-Key`，重复发送相同请求会复用原结果。
