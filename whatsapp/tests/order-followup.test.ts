@@ -24,6 +24,15 @@ const owner = "+60123456789";
 const other = "+60123456780";
 const question = "你好，帮我查一下订单进度。";
 const promptText = "Please provide your order number, e.g. #123.";
+const englishShippingQuestions = [
+  "where is my package",
+  "hello where is my order?",
+  "hello where is my package？",
+  "hello,when will my package arrive?",
+  "Hi there， can you track my parcel?",
+  "What's the status of my shipment?",
+  "When is my order arriving?",
+];
 
 async function listen(server: Server) {
   server.listen(0, "127.0.0.1");
@@ -64,7 +73,7 @@ async function checkOrderFollowup(t: TestContext, channel: "evolution" | "meta_c
     response.setHeader("content-type", "application/json");
     if (request.url === "/classify") {
       classified.push(body.text);
-      if (/^where is order\b/i.test(body.text)) {
+      if (englishShippingQuestions.includes(body.text) || /^where is order\b/i.test(body.text)) {
         response.writeHead(503).end();
         return;
       }
@@ -445,21 +454,36 @@ async function checkOrderFollowup(t: TestContext, channel: "evolution" | "meta_c
 
   await t.test("英文查单无需分类器，缺单号追问并按可信号码校验归属", async () => {
     const before = classified.length;
-    const questionId = await receive(owner, "where is order?");
+    const lookupsBefore = queried.length;
+    for (const question of ["where is order?", ...englishShippingQuestions]) {
+      const questionId = await receive(owner, question);
+      assert.equal(await handler.runOnce(), true);
+      await sent(owner, promptText);
+      assert.equal((await event(questionId)).processing_reason, "ask_order_number");
+    }
+    assert.equal(queried.length, lookupsBefore);
+
+    const followupId = await receive(owner, answer);
     assert.equal(await handler.runOnce(), true);
-    await sent(owner, promptText);
-    assert.equal((await event(questionId)).processing_reason, "ask_order_number");
+    await sent(owner, statusText);
+    assert.equal((await event(followupId)).result, "matched");
 
     const lookupId = await receive(owner, `where is order #${orderNumber}`);
     assert.equal(await handler.runOnce(), true);
     await sent(owner, statusText);
     assert.equal((await event(lookupId)).result, "matched");
 
-    const otherId = await receive(other, `where is order ${orderNumber}?`);
+    const etaId = await receive(owner, `Hello, when will my package #${orderNumber} arrive?`);
+    assert.equal(await handler.runOnce(), true);
+    await sent(owner, statusText);
+    assert.equal((await event(etaId)).result, "matched");
+
+    const otherId = await receive(other, `Hi, where is my parcel #${orderNumber}?`);
     assert.equal(await handler.runOnce(), true);
     await sent(other, retryText(orderNumber));
     assert.equal((await event(otherId)).result, "unavailable");
-    assert.deepEqual(queried.slice(-2), [{ orderNumber, senderE164: owner }, { orderNumber, senderE164: other }]);
+    assert.deepEqual(queried.slice(lookupsBefore).map(({ senderE164 }) => senderE164), [owner, owner, owner, other]);
+    assert.ok(queried.slice(lookupsBefore).every(query => query.orderNumber === orderNumber));
     assert.equal(classified.length, before);
     const open = await pool.query("SELECT 1 FROM wa_handoffs WHERE status = 'open'");
     assert.equal(open.rowCount, 0);
@@ -478,13 +502,17 @@ async function checkOrderFollowup(t: TestContext, channel: "evolution" | "meta_c
     assert.equal((await event(lookupId)).result, "matched");
     assert.deepEqual(queried.at(-1), { orderNumber, senderE164: owner });
 
-    const handoffId = await receive(owner, "Hi, I need a human agent");
+    const handoffId = await receive(owner, "Hi, where is my package? I need a human agent");
     assert.equal(await handler.runPriority(), true);
     await sent(owner, handoffText);
     assert.equal((await event(handoffId)).processing_reason, "human_requested");
     const muted = await receive(owner, "Hello! 👋");
     assert.equal(await handler.runOnce(), true);
     assert.equal((await event(muted)).processing_reason, "human_handoff");
+    assert.equal(await queue.runOnce(), false);
+    const mutedLookup = await receive(owner, "hello,when will my package arrive?");
+    assert.equal(await handler.runOnce(), true);
+    assert.equal((await event(mutedLookup)).processing_reason, "human_handoff");
     assert.equal(await queue.runOnce(), false);
     assert.equal(classified.length, before);
   });

@@ -21,7 +21,12 @@ export function isGreeting(text: string) {
 
 export function parseEnglishOrderQuery(text: string) {
   // 整句匹配常见查单问法，其他语句继续交给分类工作流。
-  const match = /^(?:please\s+)?(?:where(?:\s+is|['’]s)|track|check)\s+(?:(?:my|the)\s+)?order(?:(?:\s+(?:number|no\.?|id))?(?:\s*[#＃:]\s*|\s+)(\d+))?[.?!。？！]*$/i.exec(text.trim());
+  const question = text.trim().replace(/^(?:(?:hi|hello|hey)(?:\s+there)?|good\s+(?:morning|afternoon|evening))[\s,，.!?。！？:：]+/i, "");
+  const reference = /^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:where(?:\s+is|['’]s)|track|check|what(?:\s+is|['’]s)\s+the\s+status\s+of)\s+(.+?)[.?!。？！]*$/i.exec(question)?.[1]
+    ?? /^when\s+(?:will\s+(.+?)\s+(?:arrive|be\s+delivered)|is\s+(.+?)\s+(?:arriving|going\s+to\s+arrive))[.?!。？！]*$/i.exec(question)?.slice(1).find(Boolean);
+  if (!reference) return null;
+
+  const match = /^(?:(?:my|the)\s+)?(?:order|package|parcel|shipment|delivery)(?:(?:\s+(?:number|no\.?|id))?(?:\s*[#＃:：]\s*|\s+)(\d+))?$/i.exec(reference);
   if (!match) return null;
   const number = match[1]?.replace(/^0+/, "");
   return { orderNumber: isOrderNumber(number) ? number : null };
