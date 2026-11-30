@@ -61,6 +61,18 @@ test("启动配置校验，切换后原通道和原账号可继续使用", () =>
   }), /WA_EVOLUTION_WEBHOOK_SECRET/);
 });
 
+test("Telegram 兼容两套配置名并在无令牌时忽略残留密钥", () => {
+  assert.equal(createProviderRegistry({ ...config, TELEGRAM_WEBHOOK_SECRET: "residual" }).get("telegram_bot"), undefined);
+  assert.equal(createProviderRegistry({ ...config, WA_TELEGRAM_WEBHOOK_SECRET: "residual", WA_TELEGRAM_BOT_TOKEN: " " }).get("telegram_bot"), undefined);
+  for (const env of [
+    { TELEGRAM_BOT_TOKEN: "123:fixture", TELEGRAM_WEBHOOK_SECRET: "secret" },
+    { WA_TELEGRAM_BOT_TOKEN: "123:fixture", WA_TELEGRAM_WEBHOOK_SECRET: "secret" },
+    { TELEGRAM_BOT_TOKEN: "", WA_TELEGRAM_BOT_TOKEN: "123:fixture", TELEGRAM_WEBHOOK_SECRET: "", WA_TELEGRAM_WEBHOOK_SECRET: "secret" },
+  ]) assert.equal(createProviderRegistry({ ...config, ...env }).get("telegram_bot")?.accountId, "123");
+  assert.throws(() => createProviderRegistry({ ...config, TELEGRAM_BOT_TOKEN: "123:fixture" }), /Missing Telegram configuration/);
+  assert.throws(() => createProviderRegistry({ ...config, TELEGRAM_BOT_TOKEN: "123:fixture", TELEGRAM_WEBHOOK_SECRET: "bad secret" }), /Invalid WA_TELEGRAM_WEBHOOK_SECRET/);
+});
+
 test("两个监听端口隔离路由，鉴权和持久化结果决定响应", async (context) => {
   const registry = createProviderRegistry({ ...config, WA_PROVIDER: "evolution" });
   const meta = registry.get("meta_cloud");

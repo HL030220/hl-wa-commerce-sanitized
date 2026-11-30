@@ -7,13 +7,23 @@ import { activationKeys, isE164, maskE164 } from "./wa-activation"
 export const CART_SECRET_HEADER = "x-cart-secret"
 export const ORDER_ACTIVATION_SECRET_HEADER = "x-order-activation-secret"
 export const WA_ACTIVATION_SECRET_RESPONSE_HEADER = "x-wa-activation-secret"
+export const ORDER_UPDATES_OPT_IN_RESPONSE_HEADER = "x-order-updates-opt-in"
 
 // 购物车归属及 P1 预留内部 metadata 键
 export const cartOwnershipMetadataKeys = [
   "cart_secret_hash",
   "wa_browser_secret_hash",
   "claim_token_hash",
+  "claim_consumed_hash",
   "claim_expires_at",
+  "tg_activation_token_hash",
+  "tg_activation_expires_at",
+  "tg_account_id",
+  "tg_address",
+  "tg_verified_at",
+  "tg_activation_replay_hash",
+  "tg_activation_request_id",
+  "tg_lookup_limits",
 ] as const
 
 export const checkoutProtectedMetadataKeys = [

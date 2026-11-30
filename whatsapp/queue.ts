@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { readConversation, withConversationDispatch } from "./conversations.ts";
 import { onConnectionTransaction, transaction } from "./db.ts";
 import type { ProviderRegistry } from "./providers/factory.ts";
+import { isValidChannelRecipient } from "./providers/shared.ts";
 import type { OutboundMessage, ProviderName, SendResult } from "./providers/types.ts";
 import { processReceipts } from "./receipts.ts";
 import type { SendLock } from "./send-lock.ts";
@@ -60,7 +61,7 @@ export async function writeHistory(
 }
 
 export type ConversationText = {
-  kind: "ai_reply" | "handoff_confirmation" | "agent_reply";
+  kind: "ai_reply" | "handoff_confirmation" | "agent_reply" | "telegram_order_confirmation";
   businessKey: string;
   conversationKey: string;
   version?: string;
@@ -71,6 +72,7 @@ export type ConversationText = {
 };
 
 export async function enqueueConversationText(client: PoolClient, message: ConversationText) {
+  if (!isValidChannelRecipient(message.provider, message.recipientE164)) throw new Error("Invalid channel recipient");
   const { rows } = await client.query<{ id: string }>(
     `INSERT INTO wa_notifications (id, kind, business_key, conversation_key, conversation_version, provider, account_id,
        recipient_e164, payload, status, next_attempt_at)

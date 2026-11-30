@@ -2,12 +2,12 @@ import { defaultCloseReason } from "./handoffs.ts";
 
 // 消息区使用消息 ID 恢复阅读位置，包括接口移除最旧消息的情况。
 // 视觉样式参考 Damir Sokolovsky 的 unslop（@heydamir，CC BY 4.0）。
-export const adminUi = (passwordEnabled: boolean) => `<!doctype html>
+export const adminUi = (passwordEnabled: boolean, telegramEnabled = false) => `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>WhatsApp Support Console</title>
+  <title>HL Support Console</title>
 <style>
 :root {
   font: 14px/1.5 "Segoe UI Variable Text","Segoe UI",sans-serif;
@@ -329,7 +329,7 @@ button.primary:hover { background: #174532; }
 }
 .support-note .toolbar button:not(.primary) { background: #fffdf7; }
 .support-note-text {
-  max-height: 5em;
+  max-height: 2em;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -635,7 +635,7 @@ pre {
 <body>
   <header class="topbar">
     <span class="mark">HL</span>
-    <h1>WhatsApp Support Console</h1>
+    <h1>HL Support Console</h1>
     <button id="logout" hidden>Sign out</button>
   </header>
   <section id="signIn" aria-labelledby="sign-in-title">
@@ -666,6 +666,7 @@ pre {
           </div>
           <div class="toolbar">
             <select class="status-filter" id="filter" aria-label="Filter by status"></select>
+            <select id="channelFilter" aria-label="Filter by channel"${telegramEnabled ? "" : " hidden"}><option value="all">All channels</option><option value="whatsapp">WhatsApp</option><option value="telegram_bot">Telegram</option></select>
             <label class="auto-label"><input id="auto" type="checkbox" checked>Auto-refresh · 4s</label>
             <button class="refresh" id="refresh" aria-label="Refresh" title="Refresh">
               <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M16 8a6 6 0 1 0 .1 4m-.1-8v4h-4"/></svg>
@@ -697,6 +698,7 @@ let chat = null;
 const state = {
   tab: "handoff", selected: null, generation: 0, busy: false
 };
+const telegramEnabled = ${telegramEnabled};
 const reasons = {
   order_unavailable: "Repeated order lookup failures",
   refund: "Refund request",
@@ -828,7 +830,11 @@ async function refresh({ latest = false, forceDetail = false, background = false
   pendingRefresh = generation;
   try {
     const filter = $("filter").value;
-    const query = filter === "all" && tab === "notification" ? "" : "?status=" + encodeURIComponent(filter);
+    const params = new URLSearchParams();
+    if (filter !== "all" || tab === "handoff") params.set("status", filter);
+    const channel = $("channelFilter").value;
+    if (telegramEnabled && channel !== "all") params.set(tab === "handoff" ? "channel" : "provider", channel);
+    const query = params.size ? "?" + params.toString() : "";
     const [list, detail] = await Promise.all([
       request(resource + query),
       selected ? request(resource + "/" + encodeURIComponent(selected)) : null
@@ -947,7 +953,7 @@ async function action(path, body, success, { latest = true, confirmation = "Acti
   feedback(message);
 }
 function providerName(provider) {
-  return provider === "meta_cloud" ? "Meta" : provider === "evolution" ? "Evolution" : value(provider);
+  return provider === "telegram_bot" ? "Telegram" : provider === "meta_cloud" || provider === "evolution" ? "WhatsApp" : value(provider);
 }
 const formatTime = new Intl.DateTimeFormat("en-MY", {
   timeZone: "Asia/Kuala_Lumpur", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
@@ -1073,7 +1079,7 @@ function renderHandoff(data, latest, recipientHint) {
   }
   const provider = providerName(data.provider);
   if (recipientHint || !chat.title.textContent)
-    chat.title.textContent = "WhatsApp " + (recipientHint || "conversation");
+    chat.title.textContent = provider + " " + (recipientHint || "conversation");
   chat.heading.textContent = [provider, reasons[data.reason] || value(data.reason)].join(" · ");
   chat.status.textContent = data.status === "open" ? "AI paused" : "Closed";
   chat.status.classList.toggle("closed", data.status !== "open");
@@ -1195,6 +1201,7 @@ function renderNotification(data) {
 }
 function switchTab(tab) {
   state.tab = tab;
+  $("channelFilter").hidden = !telegramEnabled;
   $("queue-title").textContent = tab === "handoff" ? "Handoff queue" : "Notifications";
   state.selected = null;
   ++state.generation;
@@ -1301,6 +1308,7 @@ $("filter").addEventListener("change", () => {
   resetDetail();
   void refresh();
 });
+$("channelFilter").addEventListener("change", () => void refresh());
 $("refresh").addEventListener("click", () => void refresh({ latest: true }));
 setInterval(() => {
   if ($("auto").checked)

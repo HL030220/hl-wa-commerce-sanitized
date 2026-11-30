@@ -32,6 +32,16 @@ export function createCommerceClient(origin: string, tokenForCommerce: string) {
     headers: { authorization: `Bearer ${tokenForCommerce}` }, redirect: "error", signal: AbortSignal.timeout(5_000),
   });
   return {
+    async aiRequest(path: string, queryOrBody?: URLSearchParams | object) {
+      const url = new URL(`/internal/commerce/ai/${path}`, base);
+      const query = queryOrBody instanceof URLSearchParams;
+      if (query) url.search = queryOrBody.toString();
+      return fetch(url, {
+        method: queryOrBody && !query ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(5_000),
+        headers: { authorization: `Bearer ${tokenForCommerce}`, "content-type": "application/json" },
+        body: queryOrBody && !query ? JSON.stringify(queryOrBody) : undefined,
+      });
+    },
     async consumeActivation(token: string, senderE164: string, referral?: CtwaReferral): Promise<ActivationResult> {
       const response = await fetch(new URL("/internal/commerce/wa-activations/consume", base), {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(5_000),

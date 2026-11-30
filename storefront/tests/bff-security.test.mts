@@ -423,11 +423,11 @@ test("BFF 路由集成：损坏 Cookie 自动清理、跨站请求不触达 HL�
         return new Response(
           JSON.stringify({
             type: "order",
-            order: { id: "order_live1", display_id: 7, total: 33, currency_code: "myr" },
+            order: { id: "order_live1", display_id: 7, total: 33, currency_code: "myr", whatsapp_opt_in: true },
           }),
           {
             status: 200,
-            headers: { "x-wa-activation-secret": "order_act_secret_from_commerce_67890" },
+            headers: { "x-wa-activation-secret": "order_act_secret_from_commerce_67890", "x-order-updates-opt-in": "false" },
           },
         );
       }
@@ -467,7 +467,7 @@ test("BFF 路由集成：损坏 Cookie 自动清理、跨站请求不触达 HL�
     assert.equal(completeRes.status, 200);
     const completeData = await completeRes.json();
     assert.deepEqual(completeData, {
-      order: { display_id: 7, total: 33, currency_code: "myr", payment: "demo" },
+      order: { display_id: 7, total: 33, currency_code: "myr", payment: "demo", whatsapp_opt_in: false },
     });
     const cookiesAfterComplete = completeRes.headers.getSetCookie();
     assert.ok(cookiesAfterComplete.some((c) => c.startsWith("sf_cart=;") && /Max-Age=0/i.test(c)));
@@ -515,4 +515,147 @@ test("商城全部前端页面与交互组件统一使用英文界面，无中�
   assert.match(catalog, /Add to bag/);
   assert.match(storefront, /Proceed to checkout/);
   assert.doesNotMatch(storefront, /zh-MY|zh-CN/);
+});
+
+
+test("Telegram 运行时配置清洗与默认关闭", async (t) => {
+  const saved = process.env;
+  process.env = {
+    ...saved,
+    TELEGRAM_BOT_TOKEN: "",
+    WA_TELEGRAM_BOT_TOKEN: "",
+    TELEGRAM_TOKEN_CONFIGURED: "",
+    NEXT_PUBLIC_TELEGRAM_BOT_USERNAME: "",
+    TG_BOT_USERNAME: "",
+    NEXT_PUBLIC_TG_BOT_USERNAME: "",
+    TG_WIDGET_SUBTEXT: "",
+  };
+  t.after(() => { process.env = saved; });
+  const { GET } = await import("../app/api/support-config/route.ts");
+  assert.deepEqual(await GET().json(), { botUsername: "", widgetSubtext: "" });
+  process.env.TG_BOT_USERNAME = "@HL_bot";
+  process.env.TELEGRAM_WEBHOOK_SECRET = "leftover-secret";
+  assert.equal((await GET().json()).botUsername, "");
+  process.env.TELEGRAM_TOKEN_CONFIGURED = "1";
+  process.env.TG_WIDGET_SUBTEXT = " hello\n" + "a".repeat(50);
+  const response = GET();
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), { botUsername: "HL_bot", widgetSubtext: "hello" + "a".repeat(31) });
+  process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME = "@Current_HL_bot";
+  process.env.NEXT_PUBLIC_TG_BOT_USERNAME = "Old_HL_bot";
+  assert.equal((await GET().json()).botUsername, "Current_HL_bot");
+  process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME = "";
+  process.env.TG_BOT_USERNAME = "";
+  process.env.TELEGRAM_TOKEN_CONFIGURED = "";
+  process.env.WA_TELEGRAM_BOT_TOKEN = "legacy-test-token";
+  assert.equal((await GET().json()).botUsername, "Old_HL_bot");
+  const widget = readFileSync(resolvePath(dirname(fileURLToPath(import.meta.url)), "../app/telegram-chat-widget.tsx"), "utf8");
+  assert.match(widget, /config.widgetSubtext &&/);
+  const example = readFileSync(resolvePath(dirname(fileURLToPath(import.meta.url)), "../../.env.example"), "utf8");
+  assert.match(example, /^TG_WIDGET_SUBTEXT=\r?$/m);
+  assert.doesNotMatch(widget + example, new RegExp(["Wa", "demo", "got", "limit"].join(" "), "i"));
+});
+
+test("购物车一次性认领仅向浏览器签发加密 Cookie", async (t) => {
+  const saved = process.env, originalFetch = global.fetch;
+  process.env = { ...saved, ...envBase, COMMERCE_INTERNAL_TOKEN: "internal-test", HL_BACKEND_URL: "http://hl.internal" };
+  t.after(() => { process.env = saved; global.fetch = originalFetch; });
+  const { POST } = await import("../app/api/cart/claim/route.ts");
+  let used = false, secretHash = "";
+  global.fetch = async (input, init) => {
+    assert.equal(String(input), "http://hl.internal/internal/commerce/ai/cart-claims");
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer internal-test");
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.token, "a".repeat(43));
+    assert.match(body.cartSecretHash, /^[a-f0-9]{64}$/);
+    secretHash = body.cartSecretHash;
+    if (used) return Response.json({}, { status: 404 });
+    used = true;
+    return Response.json({ cartId: "cart_claimed" });
+  };
+  const req = () => new NextRequest("http://127.0.0.1:3000/api/cart/claim", { method: "POST", headers: { host: "127.0.0.1:3000", origin: "http://127.0.0.1:3000", "content-type": "application/json" }, body: JSON.stringify({ token: "a".repeat(43) }) });
+  const response = await POST(req());
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true });
+  const cookie = response.cookies.get(CART_COOKIE_NAME);
+  assert.ok(cookie?.httpOnly);
+  const session = unsealCartCookie(cookie.value);
+  assert.equal(session?.cartId, "cart_claimed");
+  const { createHash } = await import("node:crypto");
+  assert.equal(createHash("sha256").update(session!.secret).digest("hex"), secretHash);
+  assert.doesNotMatch(response.headers.get("set-cookie") || "", /cart_claimed/);
+  assert.equal((await POST(req())).status, 400);
+  assert.equal((await POST(new NextRequest("http://127.0.0.1:3000/api/cart/claim", { method: "POST", headers: { origin: "https://evil.example", "content-type": "application/json" }, body: "{}" }))).status, 403);
+});
+
+test("Telegram 成单激活沿用订单激活密钥", async (t) => {
+  const saved = process.env, originalFetch = global.fetch;
+  process.env = { ...saved, ...envBase, HL_PUBLISHABLE_KEY: "test-key", HL_BACKEND_URL: "http://hl.internal" };
+  t.after(() => { process.env = saved; global.fetch = originalFetch; });
+  const token = sealCookiePayload(WA_ACT_COOKIE_NAME, { v: 1, cartId: "cart_done", actSecret: "x".repeat(32), exp: Math.floor(Date.now() / 1000) + 300 });
+  let upstreamStatus = 200;
+  let upstreamRequests = 0;
+  global.fetch = async (input, init) => {
+    upstreamRequests++;
+    assert.match(String(input), /carts\/cart_done\/telegram-activation$/);
+    assert.equal(new Headers(init?.headers).get("x-order-activation-secret"), "x".repeat(32));
+    const payload = init?.method === "GET"
+      ? { state: "verified", address: "internal" }
+      : { token: "a".repeat(43), metadata: { secret: "internal" } };
+    return Response.json(payload, { status: upstreamStatus });
+  };
+  const { GET, POST } = await import("../app/api/order/telegram-activation/route.ts");
+  const request = (method = "POST", origin = "http://127.0.0.1:3000", cookie = `${WA_ACT_COOKIE_NAME}=${token}`) =>
+    new NextRequest("http://127.0.0.1:3000/api/order/telegram-activation", {
+      method,
+      headers: { host: "127.0.0.1:3000", origin, "content-type": "application/json", cookie },
+      body: method === "POST" ? "{}" : undefined,
+    });
+  const response = await POST(request());
+  assert.deepEqual(await response.json(), { token: "a".repeat(43) });
+  assert.deepEqual(await (await GET(request("GET"))).json(), { state: "verified" });
+  assert.equal((await POST(request("POST", "https://evil.example"))).status, 403);
+  assert.equal((await GET(request("GET", "http://127.0.0.1:3000", ""))).status, 404);
+  assert.equal(upstreamRequests, 2);
+  upstreamStatus = 404;
+  const disabled = await POST(request());
+  assert.equal(disabled.status, 404);
+  assert.equal(disabled.headers.get("set-cookie"), null);
+});
+
+test("付款确认页包含双通道选择、退出通知门禁和 SVG 对勾", () => {
+  const app = resolvePath(dirname(fileURLToPath(import.meta.url)), "../app");
+  const checkout = readFileSync(join(app, "storefront.tsx"), "utf8");
+  assert.match(checkout, /order\.whatsapp_opt_in !== false &&\s*\(\s*<section[^>]*aria-label="Order updates">\s*<WhatsAppActivation \/>\s*\{telegramUsername && <TelegramActivation/);
+  assert.match(checkout, /Send me order updates on WhatsApp or Telegram\./);
+  assert.match(checkout, /Send me updates about this order on WhatsApp\./);
+  assert.match(checkout, /className="check"[^>]*>\s*<svg[\s\S]*?<path/);
+  const whatsapp = readFileSync(join(app, "whatsapp-activation.tsx"), "utf8");
+  const telegram = readFileSync(join(app, "telegram-activation.tsx"), "utf8");
+  assert.match(whatsapp, /activation\.state === "disabled"/);
+  assert.match(whatsapp, /QR code to open WhatsApp/);
+  assert.match(whatsapp, /"mismatch_pending"/);
+  assert.match(whatsapp, /Get a new code/);
+  assert.match(telegram, /Open Telegram/);
+  assert.match(telegram, /QRCode\.toDataURL\(link/);
+  assert.match(telegram, /state === "verified"/);
+});
+
+test("三服务源码为 UTF-8 且无乱码，确认页源码不含 BOM", () => {
+  const repo = resolvePath(dirname(fileURLToPath(import.meta.url)), "../..");
+  const generated = new Set(["node_modules", ".medusa", ".next", "dist", "coverage", ".git"]);
+  const mojibake = /\u00e2[\u0153\u20ac\u02c6]|\u00c2[\u00b7\u00a0]|\u00c3|\u00ef\u00bb\u00bf|\ufffd/u;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  function scan(dir: string) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory() && !generated.has(entry.name) && !entry.name.startsWith(".next-")) scan(path);
+      if (entry.isFile() && /\.(?:[cm]?[jt]s|[jt]sx|css|sql)$/.test(entry.name)) {
+        assert.equal(mojibake.test(decoder.decode(readFileSync(path))), false, path);
+      }
+    }
+  }
+  for (const service of ["storefront", "whatsapp", "commerce"]) scan(join(repo, service));
+  const page = readFileSync(join(repo, "storefront/app/storefront.tsx"));
+  assert.notDeepEqual(Array.from(page.subarray(0, 3)), [0xef, 0xbb, 0xbf]);
 });

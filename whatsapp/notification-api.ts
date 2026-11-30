@@ -18,6 +18,7 @@ import { uuidPattern } from "./receipts.ts";
 type Options = {
   pool: Pool; queue: Queue; commerce: CommerceClient; internalToken: string; operators: readonly Operator[];
   inbound?: ReturnType<typeof createInbound>; mute?: MuteCache; adminRedis?: AdminRedis;
+  telegramEnabled?: boolean;
 };
 type Result = { status: number; body: Record<string, unknown>; retryAfter?: number };
 type Resolution = {
@@ -85,7 +86,7 @@ async function list(pool: Pool, query: URLSearchParams): Promise<Result> {
   const validDate = (value: string | null) => value === null ||
     (/^\d{4}-\d{2}-\d{2}(?:T\d\d:\d\d:\d\d(?:\.\d{1,3})?Z)?$/.test(value) && Number.isFinite(Date.parse(value)));
   if ((status !== null && !notificationStatuses.some(value => value === status)) ||
-    (provider !== null && provider !== "meta_cloud" && provider !== "evolution") ||
+    (provider !== null && !["whatsapp", "meta_cloud", "evolution", "telegram_bot"].includes(provider)) ||
     (orderRef !== null && !/^[a-f0-9]{16}$/.test(orderRef)) || !validDate(from) || !validDate(to) ||
     (from !== null && to !== null && Date.parse(from) >= Date.parse(to)) ||
     !/^\d{1,3}$/.test(limit) || Number(limit) < 1 || Number(limit) > 100 || !/^\d{1,7}$/.test(offset)) {
@@ -93,7 +94,8 @@ async function list(pool: Pool, query: URLSearchParams): Promise<Result> {
   }
   const { rows } = await pool.query(
     `SELECT ${summaryFields} FROM wa_notifications
-     WHERE ($1::text IS NULL OR status = $1) AND ($2::text IS NULL OR provider = $2)
+     WHERE ($1::text IS NULL OR status = $1)
+       AND ($2::text IS NULL OR provider = $2 OR ($2 = 'whatsapp' AND provider IN ('meta_cloud', 'evolution')))
        AND ($3::text IS NULL OR order_ref = $3)
        AND ($4::timestamptz IS NULL OR created_at >= $4) AND ($5::timestamptz IS NULL OR created_at < $5)
      ORDER BY created_at DESC, id DESC LIMIT $6 OFFSET $7`,
@@ -203,10 +205,11 @@ async function handoffRoute(request: IncomingMessage, response: ServerResponse, 
     const status = url.searchParams.get("status") ?? "open";
     const limit = url.searchParams.get("limit") ?? "50";
     const offset = url.searchParams.get("offset") ?? "0";
+    const channel = url.searchParams.get("channel") ?? "all";
     if (!["open", "closed", "all"].includes(status) || !/^\d{1,3}$/.test(limit) || Number(limit) < 1 ||
-      Number(limit) > 100 || !/^\d{1,7}$/.test(offset)) return reject(400, "Invalid handoff filters");
+      Number(limit) > 100 || !/^\d{1,7}$/.test(offset) || !["all", "whatsapp", "telegram_bot"].includes(channel)) return reject(400, "Invalid handoff filters");
     return id ? getHandoff(options.pool, id, Number(limit), Number(offset))
-      : listHandoffs(options.pool, status, Number(limit), Number(offset));
+      : listHandoffs(options.pool, status, Number(limit), Number(offset), channel);
   }
   if (!id || request.method !== "POST" || (action !== "reply" && action !== "close" && action !== "note")) return reject(404, "Not found");
   const key = boundedText(request.headers["idempotency-key"], 200);
@@ -230,7 +233,7 @@ async function handoffRoute(request: IncomingMessage, response: ServerResponse, 
   if (typeof text !== "string" || !text.trim() || text.length > 4000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) {
     return reject(400, "Valid reply text is required");
   }
-  return applyHandoffAction(options.pool, options.mute, id, actor.id, key, { action, reason, text: text.trim() });
+  return applyHandoffAction(options.pool, options.mute, id, actor.id, key, { action, reason, text: text.trim() }, options.telegramEnabled === true);
 }
 
 async function route(request: IncomingMessage, response: ServerResponse, options: Options, auth: ReturnType<typeof createOperatorAuth>): Promise<Result> {
@@ -296,7 +299,7 @@ export function createNotificationServer(options: Options) {
         "x-content-type-options": "nosniff",
         "referrer-policy": "no-referrer",
       });
-      response.end(adminUi(auth.passwordEnabled));
+      response.end(adminUi(auth.passwordEnabled, options.telegramEnabled === true));
       return;
     }
     const send = (result: Result) => {

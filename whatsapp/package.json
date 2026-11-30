@@ -10,6 +10,7 @@
     "start": "node --env-file-if-exists=../.env server.ts",
     "db:migrate": "node --env-file-if-exists=../.env migrate.ts",
     "test": "node --test",
+    "eval:ai": "node --env-file-if-exists=../.env ai/eval.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

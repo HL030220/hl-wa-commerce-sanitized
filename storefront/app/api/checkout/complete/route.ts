@@ -13,6 +13,7 @@ import {
 } from "../../../lib/hl-bff";
 import {
   ORDER_ACTIVATION_SECRET_HEADER,
+  ORDER_UPDATES_OPT_IN_RESPONSE_HEADER,
   projectPublicOrderReceipt,
   WA_ACTIVATION_SECRET_RESPONSE_HEADER,
 } from "../../../lib/session-cookie";
@@ -76,8 +77,9 @@ export async function POST(request: NextRequest) {
           ? "stripe-test"
           : "stripe-live";
 
+    const optIn = completeResponse.headers.get(ORDER_UPDATES_OPT_IN_RESPONSE_HEADER);
     const response = noStoreJson({
-      order: projectPublicOrderReceipt(result.order, paymentMode),
+      order: projectPublicOrderReceipt(result.order, paymentMode, optIn === null ? undefined : optIn === "true"),
     });
     // 成单成功后立即清除活跃购物车 Cookie，并在收到单次激活密钥时种下 sf_wa_act Cookie
     clearCartCookie(response);

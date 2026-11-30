@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { lockConversation, type MuteCache } from "./conversations.ts";
 import { transaction } from "./db.ts";
 import type { InboundTextEvent } from "./providers/types.ts";
+import { isValidChannelRecipient } from "./providers/shared.ts";
 import { cancelQueuedAi, enqueueConversationText } from "./queue.ts";
 
 export const handoffText = "You have been connected to a human support agent. Please wait a moment, or leave a message describing your issue. To return to self-service order lookup at any time, reply \"0\" or \"AI\".";
@@ -14,7 +15,21 @@ export type InboundRecord = {
   normalized_payload: InboundTextEvent;
 };
 
-export async function openHandoff(client: PoolClient, record: InboundRecord, reason: string) {
+export type HandoffSummary = { category: string; summary: string; sentiment?: string; relatedOrderNumber?: string; eligibility?: string; suggestedAction?: string };
+
+export function formatInternalNote(provider: InboundTextEvent["provider"], reason: string, details?: HandoffSummary) {
+  return [
+    `Channel: ${provider === "telegram_bot" ? "Telegram" : "WhatsApp"}`,
+    `Category: ${details?.category || reason}`,
+    `Related order: ${details?.relatedOrderNumber || "Not provided"}`,
+    `Eligibility: ${details?.eligibility || "Not determined"}`,
+    `Customer request: ${details?.summary || "Customer requires human assistance."}`,
+    `Sentiment: ${details?.sentiment || "Not assessed"}`,
+    `Suggested action: ${details?.suggestedAction || "Review the conversation and assist the customer."}`,
+  ].join("\n");
+}
+
+export async function openHandoff(client: PoolClient, record: InboundRecord, reason: string, details?: HandoffSummary) {
   const key = record.conversation_key;
   const { rows: [state] } = await client.query<{ version: string }>(
     `UPDATE wa_conversations SET version = version + 1, reconcile_mute_at = clock_timestamp(),
@@ -28,7 +43,14 @@ export async function openHandoff(client: PoolClient, record: InboundRecord, rea
   );
   await cancelQueuedAi(client, key, "human_handoff");
   const event = record.normalized_payload;
-  if (event.senderE164) {
+  const note = formatInternalNote(event.provider, reason, details);
+  await client.query(
+    `INSERT INTO wa_admin_actions (actor_id, action, target_id, idempotency_key, request_fingerprint, reason, result, evidence)
+     VALUES ('system:handoff', 'handoff_note', $1, $2, $3, $4, $5, $6)`,
+    [id, `inbound:${record.id}`, createHash("sha256").update(note).digest("hex"), `Automatic handoff: ${reason}`,
+      { status: 200, body: { id } }, { support_note: note }],
+  );
+  if (event.senderE164 && isValidChannelRecipient(event.provider, event.senderE164)) {
     await enqueueConversationText(client, {
       kind: "handoff_confirmation", businessKey: `handoff_confirmation:${id}`, conversationKey: key,
       provider: event.provider, accountId: event.accountId, recipientE164: event.senderE164, text: handoffText,
@@ -56,7 +78,7 @@ const latestSupportNote = `
     AND a.result->>'status' = '200'
     AND (a.action = 'handoff_note' OR (a.action = 'handoff_close' AND history.closed_by = a.actor_id
       AND (a.evidence ? 'support_note' OR a.reason <> '${defaultCloseReason}')))
-  ORDER BY a.created_at DESC, a.target_id DESC, a.actor_id DESC, a.idempotency_key DESC LIMIT 1`;
+  ORDER BY (a.actor_id <> 'system:handoff') DESC, a.created_at DESC, a.target_id DESC, a.actor_id DESC, a.idempotency_key DESC LIMIT 1`;
 
 async function closeHandoff(
   client: PoolClient, id: string, conversationKey: string, closedBy: string, timeoutEventId?: string,
@@ -107,10 +129,12 @@ export async function recoverHandoff(client: PoolClient, event: InboundRecord, c
   return version;
 }
 
-export async function listHandoffs(pool: Pool, status: string, limit: number, offset: number): Promise<Result> {
+export async function listHandoffs(pool: Pool, status: string, limit: number, offset: number, channel = "all"): Promise<Result> {
   const { rows } = await pool.query(
     `SELECT ${columns},
-       CASE WHEN e.normalized_payload->>'senderE164' ~ '^[+][1-9][0-9]{6,14}$'
+       CASE WHEN e.provider = 'telegram_bot' AND e.normalized_payload->>'senderE164' ~ '^tg:[1-9][0-9]*$'
+         THEN concat_ws(' · ', NULLIF(e.normalized_payload->>'senderDisplay', ''), 'tg:****' || right(e.normalized_payload->>'senderE164', 4))
+       WHEN e.normalized_payload->>'senderE164' ~ '^[+][1-9][0-9]{6,14}$'
          THEN left(e.normalized_payload->>'senderE164', 3) || '******' || right(e.normalized_payload->>'senderE164', 4)
        END AS recipient_hint, latest.preview AS last_message_preview,
        COALESCE(note.text <> '', false) AS has_support_note
@@ -120,7 +144,9 @@ export async function listHandoffs(pool: Pool, status: string, limit: number, of
        WHERE conversation_key = h.conversation_key AND type = 'inbound_text' ORDER BY id DESC LIMIT 1
      ) latest ON true
      LEFT JOIN LATERAL (${latestSupportNote}) note ON true
-     WHERE ($1 = 'all' OR h.status = $1) ORDER BY h.opened_at DESC, h.id DESC LIMIT $2 OFFSET $3`, [status, limit, offset],
+     WHERE ($1 = 'all' OR h.status = $1)
+       AND ($4 = 'all' OR ($4 = 'whatsapp' AND e.provider IN ('meta_cloud', 'evolution')) OR e.provider = $4)
+     ORDER BY h.opened_at DESC, h.id DESC LIMIT $2 OFFSET $3`, [status, limit, offset, channel],
   );
   return { status: 200, body: { handoffs: rows } };
 }
@@ -152,7 +178,7 @@ export async function getHandoff(pool: Pool, id: string, limit: number, offset: 
   });
 }
 
-export async function applyHandoffAction(pool: Pool, mute: MuteCache, id: string, actorId: string, key: string, input: HandoffAction) {
+export async function applyHandoffAction(pool: Pool, mute: MuteCache, id: string, actorId: string, key: string, input: HandoffAction, telegramEnabled = true) {
   const action = `handoff_${input.action}`;
   const fingerprint = createHash("sha256").update(JSON.stringify(input)).digest("hex");
   const committed = await transaction(pool, async (client) => {
@@ -184,7 +210,9 @@ export async function applyHandoffAction(pool: Pool, mute: MuteCache, id: string
         "SELECT normalized_payload FROM wa_webhook_events WHERE id = $1", [handoff.trigger_event_id],
       );
       const peer = trigger.normalized_payload;
-      if (!peer.senderE164) {
+      if (peer.provider === "telegram_bot" && !telegramEnabled) {
+        result = reject(409, "Telegram channel is currently disabled");
+      } else if (!peer.senderE164 || !isValidChannelRecipient(peer.provider, peer.senderE164)) {
         result = reject(409, "No verified recipient for this conversation");
       } else {
         const actionKey = createHash("sha256").update(JSON.stringify(scope)).digest("hex");

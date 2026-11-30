@@ -253,7 +253,7 @@ async function checkOrderFollowup(t: TestContext, channel: "evolution" | "meta_c
     assert.equal(await handler.runOnce(), true);
     assert.equal((await event(resumed)).processing_reason, "self_service_resumed");
     assert.equal(await redis.get(`wa:handoff:${handoff.conversation_key}`), null);
-    const closed = (await pool.query(`SELECT h.status, h.closed_by, c.version, a.actor_id, a.reason FROM wa_handoffs h JOIN wa_conversations c USING (conversation_key) JOIN wa_admin_actions a ON a.target_id = h.id WHERE h.id = $1`, [handoff.id])).rows[0];
+    const closed = (await pool.query(`SELECT h.status, h.closed_by, c.version, a.actor_id, a.reason FROM wa_handoffs h JOIN wa_conversations c USING (conversation_key) JOIN wa_admin_actions a ON a.target_id = h.id AND a.action = 'handoff_close' WHERE h.id = $1`, [handoff.id])).rows[0];
     assert.equal(closed.status, "closed");
     assert.equal(closed.closed_by, "customer_self_service");
     assert.equal(BigInt(closed.version), BigInt(handoff.version) + 1n);
@@ -386,7 +386,9 @@ async function checkOrderFollowup(t: TestContext, channel: "evolution" | "meta_c
     const oldId = closed.find((entry: { reason: string }) => entry.reason === "human_requested").id;
     const otherId = closed.find((entry: { recipient_hint: string }) => entry.recipient_hint === "+60******6780").id;
     assert.equal((await detail(oldId)).support_note.text, "测试完成");
-    assert.equal((await detail(otherId)).support_note, null);
+    const otherNote = (await detail(otherId)).support_note;
+    assert.equal(otherNote.actor_id, "system:handoff");
+    assert.match(otherNote.text, /^Channel: WhatsApp\nCategory: order_verification_failed/);
 
     const open = async () => {
       await receive(owner, "human agent");
@@ -423,7 +425,7 @@ async function checkOrderFollowup(t: TestContext, channel: "evolution" | "meta_c
     assert.notEqual(reopened.id, entry.id);
     assert.equal(reopened.has_support_note, true);
     assert.equal((await detail(reopened.id)).support_note.text, draft);
-    assert.equal((await detail(otherId)).support_note, null);
+    assert.deepEqual((await detail(otherId)).support_note, otherNote);
     assert.equal((await post(reopened.id, "close", { reason: defaultCloseReason })).status, 200);
     assert.equal((await detail(reopened.id)).support_note.text, draft);
     assert.equal((await post(reopened.id, "note", { supportNote: "" })).status, 200);

@@ -26,7 +26,10 @@ test("客服台静态页面只提供空壳，数据接口仍需令牌", async ()
     assert.match(html, /sessionStorage/);
     assert.match(html, /crypto\.randomUUID\(\)/);
     assert.match(html, /<html lang="en">/);
-    assert.match(html, /WhatsApp Support Console/);
+    assert.match(html, /HL Support Console/);
+    assert.match(html, /id="channelFilter" aria-label="Filter by channel" hidden/);
+    assert.match(html, /<option value="telegram_bot">Telegram<\/option>/);
+    assert.match(html, /provider === "telegram_bot" \? "Telegram"/);
     assert.match(html, /<input id="auto" type="checkbox" checked>Auto-refresh · 4s/);
     assert.match(html, /<form id="tokenLogin"/);
     assert.doesNotMatch(html, /<form id="accountLogin"/);
@@ -40,6 +43,42 @@ test("客服台静态页面只提供空壳，数据接口仍需令牌", async ()
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
+});
+
+test("启用 Telegram 时显示筛选并按页面生成对应筛选参数", async () => {
+  const server = createNotificationServer({ pool: {} as never, queue: {} as never, commerce: {} as never,
+    internalToken: "internal-secret", operators: [], mute: {} as never, telegramEnabled: true });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const html = await (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/admin/whatsapp/ui`)).text();
+    assert.match(html, /id="channelFilter" aria-label="Filter by channel">/);
+    assert.match(html, /params\.set\(tab === "handoff" \? "channel" : "provider", channel\)/);
+    assert.match(html, /<option value="all">All channels<\/option><option value="whatsapp">WhatsApp<\/option><option value="telegram_bot">Telegram<\/option>/);
+    assert.doesNotMatch(html, /\$\("channelFilter"\)\.replaceChildren/);
+    assert.match(html, /params\.size \? "\?" \+ params\.toString\(\) : ""/);
+  } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+});
+
+test("通知及接管列表接受 Telegram 筛选并传给数据库", async () => {
+  const captured: unknown[][] = [];
+  const pool = { query: async (_sql: string, values: unknown[]) => { captured.push(values); return { rows: [] }; } };
+  const token = "f".repeat(32);
+  const operators = parseOperators(JSON.stringify([{ id: "support", token, permissions: ["handoffs:read", "notifications:read"] }]), []);
+  const server = createNotificationServer({ pool: pool as never, queue: {} as never, commerce: {} as never,
+    internalToken: "internal-secret", operators, mute: {} as never, telegramEnabled: true });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const headers = { authorization: `Bearer ${token}` };
+    assert.equal((await fetch(`${origin}/admin/whatsapp/notifications?provider=telegram_bot`, { headers })).status, 200);
+    assert.equal(captured[0][1], "telegram_bot");
+    assert.equal((await fetch(`${origin}/admin/whatsapp/handoffs?channel=telegram_bot`, { headers })).status, 200);
+    assert.equal(captured[1][3], "telegram_bot");
+    assert.equal((await fetch(`${origin}/admin/whatsapp/notifications?provider=whatsapp`, { headers })).status, 200);
+    assert.equal(captured[2][1], "whatsapp");
+    assert.equal((await fetch(`${origin}/admin/whatsapp/notifications?provider=meta_cloud`, { headers })).status, 200);
+    assert.equal(captured[3][1], "meta_cloud");
+  } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
 });
 
 test("配置兼容既有部署，并拒绝无令牌、明文密码、内部令牌及两种模式混用", () => {

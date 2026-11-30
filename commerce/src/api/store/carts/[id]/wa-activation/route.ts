@@ -15,6 +15,7 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     return res.status(404).json({ message: "Order not found" })
   }
   if (!isActivationEligible(order.cart_id, order.metadata)) return res.json({ state: "not_eligible" })
+  if (!activationBusinessNumber()) return res.json({ state: "disabled" })
   return res.json(activationStatus(order))
 }
 
@@ -31,11 +32,9 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
       return { status: 404, body: { message: "Order not found" } }
     }
     if (!isActivationEligible(order.cart_id, order.metadata)) return { status: 200, body: { state: "not_eligible" } }
+    if (!activationBusinessNumber()) return { status: 200, body: { state: "disabled" } }
     const current = activationStatus(order)
     if (current.state === "verified" || current.state === "mismatch_pending") return { status: 200, body: current }
-    if (!activationBusinessNumber()) {
-      return { status: 503, body: { message: "WhatsApp activation is not available" } }
-    }
     const { display, hash } = generateToken()
     const link = waLink(order.display_id, display)
     const qr = await qrDataUrl(link)

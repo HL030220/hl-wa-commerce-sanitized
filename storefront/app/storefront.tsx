@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import StripePayment from "./checkout/stripe-payment";
 import WhatsAppActivation from "./whatsapp-activation";
+import TelegramActivation from "./telegram-activation";
 import Catalog, { type Product } from "./catalog";
 
 type Item = {
@@ -41,6 +42,7 @@ type Order = {
   total: number;
   currency_code: string;
   payment?: "demo" | "stripe-test" | "stripe-live";
+  whatsapp_opt_in?: boolean;
 };
 type PaymentConfig =
   | { mode: "demo"; provider: string }
@@ -132,6 +134,7 @@ function readStoredReceipt(): Order | null {
       display_id: parsed.display_id,
       total: parsed.total,
       currency_code: parsed.currency_code,
+      ...(typeof parsed.whatsapp_opt_in === "boolean" ? { whatsapp_opt_in: parsed.whatsapp_opt_in } : {}),
       ...(payment ? { payment } : {}),
     };
   } catch {
@@ -149,6 +152,7 @@ async function completeCurrentOrder(): Promise<Order> {
     display_id: result.order.display_id,
     total: result.order.total,
     currency_code: result.order.currency_code,
+    ...(typeof result.order.whatsapp_opt_in === "boolean" ? { whatsapp_opt_in: result.order.whatsapp_opt_in } : {}),
     ...(result.order.payment ? { payment: result.order.payment } : {}),
   };
   sessionStorage.setItem("demo_completed_order", JSON.stringify(receipt));
@@ -172,6 +176,7 @@ export default function Storefront({
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [deliveryError, setDeliveryError] = useState("");
   const [announcement, setAnnouncement] = useState("");
+  const [telegramUsername, setTelegramUsername] = useState("");
   const actionInFlight = useRef(false);
   const [products, setProducts] = useState<Product[]>([]),
     [cart, setCart] = useState<Cart | null>(null),
@@ -181,6 +186,15 @@ export default function Storefront({
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    if (page !== "checkout" && page !== "success") return;
+    let active = true;
+    void api<{ botUsername: string }>("support-config").then(({ botUsername }) => {
+      if (active) setTelegramUsername(botUsername);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [page]);
 
   useEffect(() => {
     async function load() {
@@ -512,7 +526,11 @@ export default function Storefront({
               </>
             ) : (
               <>
-                <div className="check" aria-hidden="true">✓</div>
+                <div className="check" aria-hidden="true">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="m5 12 4 4L19 6" />
+                  </svg>
+                </div>
                 <h1>Thank you for your order</h1>
                 <p>{order.payment?.startsWith("stripe")
                   ? "Your payment was confirmed."
@@ -522,7 +540,12 @@ export default function Storefront({
                   <div><span>Order total</span><strong>{price(order.total, order.currency_code)}</strong></div>
                 </div>
                 {order.payment !== "stripe-live" && <p>Test payment. No money was charged.</p>}
-                <WhatsAppActivation />
+                {order.whatsapp_opt_in !== false && (
+                  <section className="order-updates" aria-label="Order updates">
+                    <WhatsAppActivation />
+                    {telegramUsername && <TelegramActivation username={telegramUsername} />}
+                  </section>
+                )}
                 <a className="button" href="/">Continue shopping</a>
               </>
             )}
@@ -669,7 +692,9 @@ export default function Storefront({
                       </div>
                       <label className="consent">
                         <input type="checkbox" name="whatsapp_opt_in" />
-                        <span>Send me updates about this order on WhatsApp.</span>
+                        <span>{telegramUsername
+                          ? "Send me order updates on WhatsApp or Telegram."
+                          : "Send me updates about this order on WhatsApp."}</span>
                       </label>
                       {deliveryError && <p className="error inline-error" role="alert">{deliveryError}</p>}
                     <button className="full" disabled={busy || !cart || !payment}>

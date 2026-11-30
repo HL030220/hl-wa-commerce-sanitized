@@ -55,6 +55,7 @@ export async function GET() {
             return {
               id: String(product.id ?? ""),
               title: String(product.title ?? ""),
+              ...(typeof product.handle === "string" ? { handle: product.handle } : {}),
               ...(typeof product.description === "string" && product.description
                 ? { description: product.description }
                 : {}),

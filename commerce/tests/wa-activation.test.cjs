@@ -4,6 +4,7 @@ const { checkoutSignature } = require("../src/lib/checkout")
 const { sha256Hex } = require("../src/lib/cart-ownership")
 const { generateToken, hashToken, parseToken, maskE164, waLink } = require("../src/lib/wa-activation")
 const issue = require("../src/api/store/carts/[id]/wa-activation/route")
+const telegram = require("../src/api/store/carts/[id]/telegram-activation/route")
 const confirm = require("../src/api/store/carts/[id]/wa-activation/confirm/route")
 const consume = require("../src/api/internal/commerce/wa-activations/consume/route")
 const middleware = require("../src/api/middlewares").default
@@ -103,9 +104,52 @@ test("购物车语法、激活凭据头、唯一订单、结账许可签名和�
     assert.deepEqual((await call(issue.GET, f)).data, { state: "not_eligible" })
   }
   const result = await call(issue.POST, invalid)
-  assert.equal(result.statusCode, 503)
-  assert.deepEqual(result.data, { message: "WhatsApp activation is not available" })
+  assert.equal(result.statusCode, 200)
+  assert.deepEqual(result.data, { state: "disabled" })
   assert.equal(invalid.calls.length, 1)
+  assert.deepEqual((await call(issue.GET, invalid)).data, { state: "disabled" })
+  assert.ok(invalid.calls.every(({ sql }) => !sql.startsWith("UPDATE")))
+})
+
+test("Telegram 关闭时拒绝签发；开启后仅为已授权订单签发、复用和显示绑定状态", async (t) => {
+  const saved = process.env
+  process.env = {
+    ...saved,
+    TELEGRAM_BOT_TOKEN: " ",
+    WA_TELEGRAM_BOT_TOKEN: "",
+    TELEGRAM_TOKEN_CONFIGURED: "",
+    TELEGRAM_WEBHOOK_SECRET: "residual-secret",
+    WA_TELEGRAM_WEBHOOK_PORT: "9013",
+  }
+  t.after(() => { process.env = saved })
+  const order = fixture()
+  assert.equal((await call(telegram.POST, order)).statusCode, 404)
+  assert.deepEqual((await call(telegram.GET, order)).data, { state: "disabled" })
+  assert.equal(order.calls.length, 0)
+
+  process.env.TELEGRAM_TOKEN_CONFIGURED = "1"
+  assert.equal((await call(telegram.POST, order, {}, cartId, {})).statusCode, 404)
+  for (const metadata of [{ whatsapp_opt_in: false }, { checkout_signature: "0".repeat(64) }]) {
+    const ineligible = fixture(metadata)
+    assert.equal((await call(telegram.POST, ineligible)).statusCode, 404)
+    assert.equal((await call(telegram.GET, ineligible)).statusCode, 404)
+    assert.ok(ineligible.calls.every(({ sql }) => !sql.startsWith("UPDATE")))
+  }
+  assert.deepEqual((await call(telegram.GET, order)).data, { state: "pending" })
+  const first = await call(telegram.POST, order)
+  assert.equal(first.headers["Cache-Control"], "no-store")
+  assert.match(first.data.token, /^[A-Za-z0-9_-]{43}$/)
+  assert.equal(order.metadata.tg_activation_token_hash, sha256Hex(first.data.token))
+  assert.deepEqual((await call(telegram.POST, order)).data, first.data)
+  assert.equal(order.calls.filter(({ sql }) => sql.startsWith("UPDATE")).length, 1)
+
+  order.metadata.tg_activation_expires_at = past()
+  assert.deepEqual((await call(telegram.GET, order)).data, { state: "expired" })
+  assert.notEqual((await call(telegram.POST, order)).data.token, first.data.token)
+  order.metadata.tg_verified_at = new Date().toISOString()
+  assert.deepEqual((await call(telegram.GET, order)).data, { state: "verified" })
+  assert.deepEqual((await call(telegram.POST, order)).data, { state: "verified" })
+  assert.equal(order.calls.filter(({ sql }) => sql.startsWith("UPDATE")).length, 2)
 })
 
 test("GET 只读且脱敏，测试商家号码可签发，重签覆盖旧口令，已激活和待改绑不再签发", async () => {

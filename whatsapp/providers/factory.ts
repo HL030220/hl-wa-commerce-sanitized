@@ -1,5 +1,6 @@
 import { createEvolutionProvider } from "./evolution/index.ts";
 import { createMetaProvider } from "./meta/index.ts";
+import { createTelegramProvider } from "./telegram/index.ts";
 import type {
   ProviderIdentity,
   ProviderName,
@@ -60,6 +61,14 @@ export function createProviderRegistry(env: Environment = process.env, options?:
   }
 
   const providers = new Map<ProviderName, WhatsAppProvider>();
+  const telegramToken = env.TELEGRAM_BOT_TOKEN?.trim() || env.WA_TELEGRAM_BOT_TOKEN?.trim();
+  const telegramSecret = env.TELEGRAM_WEBHOOK_SECRET?.trim() || env.WA_TELEGRAM_WEBHOOK_SECRET?.trim();
+  if (telegramToken) {
+    if (!telegramSecret) throw new Error("Missing Telegram configuration");
+    if (!/^\d+:[A-Za-z0-9_-]+$/.test(telegramToken)) throw new Error("Invalid WA_TELEGRAM_BOT_TOKEN");
+    if (!/^[A-Za-z0-9_-]{1,256}$/.test(telegramSecret)) throw new Error("Invalid WA_TELEGRAM_WEBHOOK_SECRET");
+    providers.set("telegram_bot", createTelegramProvider({ botToken: telegramToken, webhookSecret: telegramSecret }, options));
+  }
   const meta = readConfig(env, metaVariables, activeName === "meta_cloud");
   if (meta) {
     if (!/^v\d+\.\d+$/.test(meta.WA_META_GRAPH_VERSION)) throw new Error("Invalid WA_META_GRAPH_VERSION");

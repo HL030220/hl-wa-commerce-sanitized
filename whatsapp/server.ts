@@ -2,6 +2,7 @@ import { type Server } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseOperators } from "./admin-auth.ts";
 import { createActivationEnvelope } from "./activation-envelope.ts";
+import { createServerAgent } from "./ai/commerce-tools.ts";
 import { createCommerceClient, enqueueOrder, initializeReconcile, reconcileOrders } from "./commerce.ts";
 import { createMuteCache } from "./conversations.ts";
 import { createPostgresWebhookStore, createWebhookPool } from "./db.ts";
@@ -67,6 +68,8 @@ const closeServer = (server: Server) => new Promise<void>(resolve => { server.cl
 
 export async function startWhatsAppService(providerOptions?: ProviderOptions, queueOptions?: QueueOptions) {
   const providers = createProviderRegistry(process.env, providerOptions);
+  const telegramEnabled = Boolean(providers.get("telegram_bot"));
+  if (!telegramEnabled) console.log("Telegram channel: disabled");
   const waToken = required("WA_INTERNAL_TOKEN", 32);
   const commerceToken = required("COMMERCE_INTERNAL_TOKEN", 32);
   if (waToken === commerceToken) throw new Error("Internal service tokens must differ");
@@ -81,10 +84,12 @@ export async function startWhatsAppService(providerOptions?: ProviderOptions, qu
   const ports = {
     meta_cloud: port("WA_META_WEBHOOK_PORT", 9010),
     evolution: port("WA_EVOLUTION_WEBHOOK_PORT", 9011),
+    telegram_bot: telegramEnabled ? port("WA_TELEGRAM_WEBHOOK_PORT", 9013) : 9013,
   };
   const hosts = {
     meta_cloud: process.env.WA_META_WEBHOOK_HOST?.trim() || "127.0.0.1",
     evolution: process.env.WA_EVOLUTION_WEBHOOK_HOST?.trim() || "127.0.0.1",
+    telegram_bot: process.env.WA_TELEGRAM_WEBHOOK_HOST?.trim() || "127.0.0.1",
   };
   const internalPort = port("WA_INTERNAL_PORT", 9012);
   const internalHost = process.env.WA_INTERNAL_HOST?.trim() || "127.0.0.1";
@@ -103,10 +108,10 @@ export async function startWhatsAppService(providerOptions?: ProviderOptions, qu
     await initializeReconcile(pool, process.env.WA_RECONCILE_FROM?.trim());
     const queue = createQueue(pool, providers, createSendLock(redis), queueOptions);
     const mute = createMuteCache(pool, redis);
-    const inbound = createInbound(pool, mute, commerce.lookupOrder, classifier, { ...inboundSettings, activationEnvelope,
+    const inbound = createInbound(pool, mute, commerce.lookupOrder, classifier, { ...inboundSettings, activationEnvelope, agent: createServerAgent(commerce),
       activation: { consume: commerce.consumeActivation, enqueueConfirmation: id => enqueueOrder(queue, commerce, id) },
     });
-    for (const name of ["meta_cloud", "evolution"] as const) {
+    for (const name of ["meta_cloud", "evolution", "telegram_bot"] as const) {
       const provider = providers.get(name);
       if (!provider) continue;
       const server = createWebhookServer(provider, store);
@@ -115,7 +120,7 @@ export async function startWhatsAppService(providerOptions?: ProviderOptions, qu
       console.log(`WhatsApp webhook listening on ${hosts[name]}:${ports[name]}${webhookPaths[name]}`);
     }
     const internal = createNotificationServer({
-      pool, queue, commerce, internalToken: waToken, operators: operatorConfig, adminRedis: redis, inbound, mute,
+      pool, queue, commerce, internalToken: waToken, operators: operatorConfig, adminRedis: redis, inbound, mute, telegramEnabled,
     });
     servers.push(internal);
     await listen(internal, internalHost, internalPort);

@@ -121,6 +121,8 @@ CREATE TABLE IF NOT EXISTS wa_conversations (
 
 ALTER TABLE wa_conversations ADD COLUMN IF NOT EXISTS order_miss_count integer NOT NULL DEFAULT 0;
 ALTER TABLE wa_conversations ADD COLUMN IF NOT EXISTS last_order_miss_at timestamptz;
+ALTER TABLE wa_conversations ADD COLUMN IF NOT EXISTS ai_context jsonb;
+ALTER TABLE wa_conversations ADD COLUMN IF NOT EXISTS ai_context_until timestamptz;
 
 CREATE TABLE IF NOT EXISTS wa_handoffs (
   id uuid PRIMARY KEY,

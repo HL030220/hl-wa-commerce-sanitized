@@ -3,6 +3,7 @@ import { useState } from "react";
 export type Product = {
   id: string;
   title: string;
+  handle?: string;
   description?: string;
   thumbnail?: string;
   categoryHandles: string[];
@@ -74,7 +75,13 @@ export default function Catalog({ products, ready, busy, error, announcement, pr
           <h3 id={`catalog-${section.handle}`}>{section.title}</h3>
           <div className="products">
             {section.products.map((product) => (
-              <article className="product card" key={product.id}>
+              <article className="product card" key={product.id} onPointerDown={() => {
+                const handle = product.handle;
+                if (handle && /^[A-Za-z0-9_-]{1,59}$/.test(handle)) window.dispatchEvent(new CustomEvent("hl-support-context", { detail: `prod_${handle}` }));
+              }} onFocus={() => {
+                const handle = product.handle;
+                if (handle && /^[A-Za-z0-9_-]{1,59}$/.test(handle)) window.dispatchEvent(new CustomEvent("hl-support-context", { detail: `prod_${handle}` }));
+              }}>
                 <div className="product-image">
                   {product.thumbnail && (
                     <img src={product.thumbnail} alt="" width="480" height="384" loading="lazy" decoding="async"

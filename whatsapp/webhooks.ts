@@ -6,6 +6,7 @@ const maxBodyBytes = 4 * 1024 * 1024;
 export const webhookPaths: Readonly<Record<ProviderName, string>> = {
   meta_cloud: "/webhooks/whatsapp/meta",
   evolution: "/webhooks/whatsapp/evolution",
+  telegram_bot: "/webhooks/telegram",
 };
 
 export interface WebhookStore {

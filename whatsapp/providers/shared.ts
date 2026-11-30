@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { WebhookError, type ProviderOptions, type SendResult } from "./types.ts";
+import { WebhookError, type ProviderName, type ProviderOptions, type SendResult } from "./types.ts";
 
 export function parseWebhookBody(rawBody: Uint8Array): unknown {
   try {
@@ -36,6 +36,10 @@ export function constantTimeEqual(left: string, right: string): boolean {
 
 export function isE164(value: string): boolean {
   return /^\+[1-9]\d{1,14}$/.test(value);
+}
+
+export function isValidChannelRecipient(provider: ProviderName, address: string): boolean {
+  return provider === "telegram_bot" ? /^tg:[1-9]\d{0,18}$/.test(address) : isE164(address);
 }
 
 export function getRetryAfterAt(response: Response, now: number): string | undefined {

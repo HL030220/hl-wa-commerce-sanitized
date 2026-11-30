@@ -1,4 +1,4 @@
-export type ProviderName = "meta_cloud" | "evolution";
+export type ProviderName = "meta_cloud" | "evolution" | "telegram_bot";
 
 export type ProviderIdentity = {
   provider: ProviderName;
@@ -15,6 +15,7 @@ export type InboundTextEvent = EventBase & {
   type: "inbound_text";
   messageId: string;
   text: string;
+  senderDisplay?: string;
 } & (
   | { senderE164: string; referral?: CtwaReferral }
   | { senderE164: null; senderReference?: string; handoffReason: "unverified_sender" }
@@ -78,6 +79,8 @@ export type EvolutionConfig = {
   webhookSecret: string;
 };
 
+export type TelegramConfig = { botToken: string; webhookSecret: string };
+
 export type ProviderOptions = {
   fetch?: typeof globalThis.fetch;
   now?: () => number;
@@ -100,7 +103,8 @@ export interface EvolutionWhatsAppProvider extends ProviderBase {
   provider: "evolution";
 }
 
-export type WhatsAppProvider = MetaWhatsAppProvider | EvolutionWhatsAppProvider;
+export interface TelegramProvider extends ProviderBase { provider: "telegram_bot" }
+export type WhatsAppProvider = MetaWhatsAppProvider | EvolutionWhatsAppProvider | TelegramProvider;
 
 export class WebhookError extends Error {
   readonly status: 400 | 403;

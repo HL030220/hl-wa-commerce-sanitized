@@ -14,6 +14,7 @@ export const CART_SECRET_HEADER = "X-Cart-Secret";
 export const ORDER_ACTIVATION_SECRET_HEADER = "X-Order-Activation-Secret";
 export const CART_SECRET_RESPONSE_HEADER = "x-cart-secret";
 export const WA_ACTIVATION_SECRET_RESPONSE_HEADER = "x-wa-activation-secret";
+export const ORDER_UPDATES_OPT_IN_RESPONSE_HEADER = "x-order-updates-opt-in";
 
 export type CookieName = typeof CART_COOKIE_NAME | typeof WA_ACT_COOKIE_NAME;
 
@@ -64,6 +65,7 @@ export type PublicOrderReceiptDTO = {
   total: number;
   currency_code: string;
   payment: "demo" | "stripe-test" | "stripe-live";
+  whatsapp_opt_in?: boolean;
 };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -323,6 +325,7 @@ export function projectPublicCart(raw: unknown): PublicCartDTO {
 export function projectPublicOrderReceipt(
   rawOrder: unknown,
   payment: PublicOrderReceiptDTO["payment"],
+  optIn?: boolean,
 ): PublicOrderReceiptDTO {
   const source = isPlainObject(rawOrder) ? rawOrder : {};
   return {
@@ -330,5 +333,6 @@ export function projectPublicOrderReceipt(
     total: Number(source.total ?? 0),
     currency_code: typeof source.currency_code === "string" && source.currency_code ? source.currency_code : "myr",
     payment,
+    ...(optIn === undefined ? {} : { whatsapp_opt_in: optIn }),
   };
 }

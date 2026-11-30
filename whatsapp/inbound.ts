@@ -1,23 +1,25 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { ActivationInboundEvent, createActivationEnvelope } from "./activation-envelope.ts";
+import { handoffNote, type Agent, type AgentResult, type HandoffNote } from "./ai/agent.ts";
 import { isOrderNumber, type OrderSummary, type ActivationResult } from "./commerce.ts";
 import { lockConversation, readConversation, recordOrderMiss, resetOrderMisses, type MuteCache } from "./conversations.ts";
 import { transaction } from "./db.ts";
 import { openHandoff, recoverHandoff, type InboundRecord } from "./handoffs.ts";
 import { isGreeting, isSelfResumeCommand, parseActivationToken, parseEnglishOrderQuery, ruleHandoffReason } from "./inbound-rules.ts";
-import { isE164, objectRecord } from "./providers/shared.ts";
+import { isE164, isValidChannelRecipient, objectRecord } from "./providers/shared.ts";
 import type { CtwaReferral } from "./providers/types.ts";
 import { enqueueConversationText } from "./queue.ts";
 
 type Intent = "lookup_order" | "ask_order_number" | "handoff";
 type Lookup = ({ status: "matched" } & OrderSummary) | { status: "unavailable" | "error" };
 type Classifier = (task: { taskId: string; text: string; taskToken: string }) => Promise<Intent>;
-type Claimed = InboundRecord & { version: string; owner: string; token: string; orderNumber?: string };
+type Context = { version: string; productHandle?: string; pendingOrder?: string | null; verifiedOrder?: { number: string; eligibility: string } };
+type Claimed = InboundRecord & { normalized_payload: ActivationInboundEvent; version: string; owner: string; token: string; orderNumber?: string; context?: Context };
 type LookupOrder = (orderNumber: string, senderE164: string) => Promise<OrderSummary | null>;
 type Activation = { consume: (token: string, senderE164: string, referral?: CtwaReferral) => Promise<ActivationResult>; enqueueConfirmation: (id: string) => Promise<unknown> };
 type ActivationEnvelope = ReturnType<typeof createActivationEnvelope>;
-type InboundSettings = { orderMissThreshold?: number; handoffIdleMinutes?: number; activation?: Activation; activationEnvelope?: ActivationEnvelope };
+type InboundSettings = { orderMissThreshold?: number; handoffIdleMinutes?: number; activation?: Activation; activationEnvelope?: ActivationEnvelope; agent?: Agent };
 export const defaultOrderMissThreshold = 3;
 export const defaultHandoffIdleMinutes = 30;
 
@@ -52,7 +54,7 @@ export function createClassifier(endpoint: string, webhookToken: string): Classi
 async function processed(client: PoolClient, id: string, reason: string) {
   await client.query(
     `UPDATE wa_webhook_events SET status = 'processed', processing_reason = $2, processing_token = NULL,
-       lease_expires_at = NULL, normalized_payload = normalized_payload - 'activationEnvelope' WHERE id = $1`, [id, reason],
+       lease_expires_at = NULL, normalized_payload = normalized_payload - 'activationEnvelope' - 'verificationEnvelope' WHERE id = $1`, [id, reason],
   );
   await client.query("UPDATE wa_ai_tasks SET token_hash = NULL WHERE event_id = $1", [id]);
 }
@@ -79,7 +81,7 @@ async function hasOrderPrompt(client: PoolClient, event: InboundRecord & { versi
 
 async function queueAiReply(client: PoolClient, event: InboundRecord, version: string, text: string, reason: string) {
   const { senderE164, provider, accountId } = event.normalized_payload;
-  if (senderE164 && isE164(senderE164)) {
+  if (senderE164 && isValidChannelRecipient(provider, senderE164)) {
     await enqueueConversationText(client, {
       kind: "ai_reply", businessKey: `ai_reply:${event.id}`, conversationKey: event.conversation_key, version,
       provider, accountId, recipientE164: senderE164, text,
@@ -106,8 +108,9 @@ async function claim(pool: Pool, mute: MuteCache, priorityOnly: boolean, idleMin
     const key = candidate.conversation_key;
     await lockConversation(client, key);
     await client.query("INSERT INTO wa_conversations (conversation_key) VALUES ($1) ON CONFLICT DO NOTHING", [key]);
-    const { rows: [event] } = await client.query<InboundRecord & { version: string; before_close: boolean; processing_attempts: number }>(
+    const { rows: [event] } = await client.query<InboundRecord & { normalized_payload: ActivationInboundEvent; version: string; before_close: boolean; processing_attempts: number; context?: Context }>(
       `SELECT e.id, e.conversation_key, e.normalized_payload, e.processing_attempts, c.version,
+         CASE WHEN c.ai_context_until > clock_timestamp() AND c.ai_context->>'version' = c.version::text THEN c.ai_context END AS context,
          COALESCE(e.received_at <= c.last_closed_at, false) AS before_close
        FROM wa_webhook_events e JOIN wa_conversations c ON c.conversation_key = e.conversation_key
        WHERE e.id = $1 AND ((e.status = 'pending' AND e.next_attempt_at <= clock_timestamp())
@@ -119,9 +122,10 @@ async function claim(pool: Pool, mute: MuteCache, priorityOnly: boolean, idleMin
       return {};
     }
     const payload: ActivationInboundEvent = event.normalized_payload;
-    const activationToken = payload.activationEnvelope ? activationEnvelope?.open(payload) : parseActivationToken(payload.text);
+    const telegram = payload.provider === "telegram_bot";
+    const activationToken = telegram ? null : payload.activationEnvelope ? activationEnvelope?.open(payload) : parseActivationToken(payload.text);
     const sender = payload.senderE164;
-    if ((activationToken || payload.activationEnvelope) && activation && sender && isE164(sender)) {
+    if (!telegram && (activationToken || payload.activationEnvelope) && activation && sender && isE164(sender)) {
       const muted = await mute.isMuted(client, key, event.version);
       const { rows: [count] } = await client.query<{ count: number }>(
         `SELECT count(*)::int AS count FROM wa_webhook_events WHERE conversation_key = $1
@@ -166,39 +170,41 @@ async function claim(pool: Pool, mute: MuteCache, priorityOnly: boolean, idleMin
     let sync: string | undefined;
     if (await mute.isMuted(client, key, event.version)) {
       const { text, senderE164 } = event.normalized_payload;
-      const command = Boolean(senderE164 && isE164(senderE164) && isSelfResumeCommand(text));
+      const command = Boolean(senderE164 && isValidChannelRecipient(payload.provider, senderE164) && isSelfResumeCommand(text));
       const version = await recoverHandoff(client, event, command, idleMinutes);
       if (!version) {
         await processed(client, event.id, "human_handoff");
         return {};
       }
       if (command) {
-        await queueAiReply(client, event, version, resumeText, "self_service_resumed");
+        const confirmation = telegram ? "HL AI Concierge is ready again. Ask about products, store policies or an order. Try #DEMO101 for a sample order." : resumeText;
+        await queueAiReply(client, event, version, confirmation, "self_service_resumed");
         return { sync: key };
       }
       event.version = version;
+      event.context = undefined;
       sync = key;
     }
     const rule = ruleHandoffReason(event.normalized_payload);
     const reason = rule ?? (event.processing_attempts >= 2 ? "ai_lease_exhausted" : null);
     if (reason) {
-      await openHandoff(client, event, reason);
+      await openHandoff(client, event, reason, contextualNote(handoffNote(reason), payload.text, event.context));
       await processed(client, event.id, reason);
       return { sync: key };
     }
     const text = event.normalized_payload.text;
-    if (isGreeting(text)) {
+    if (isGreeting(text) && !telegram) {
       await queueAiReply(client, event, event.version, welcomeText, "greeting");
       return { sync };
     }
     const orderQuery = parseEnglishOrderQuery(text);
-    if (orderQuery && !orderQuery.orderNumber) {
+    if (!telegram && orderQuery && !orderQuery.orderNumber) {
       await queueAiReply(client, event, event.version, orderNumberPrompt, "ask_order_number");
       return { sync };
     }
     const bareNumber = /^[#＃]\s*(\d+)$/.exec(text.trim())?.[1];
     const followupNumber = bareNumber?.replace(/^0+/, "");
-    if (followupNumber !== undefined && (!isOrderNumber(followupNumber) || !await hasOrderPrompt(client, event))) {
+    if (!telegram && followupNumber !== undefined && (!isOrderNumber(followupNumber) || !await hasOrderPrompt(client, event))) {
       await processed(client, event.id, "order_followup_without_prompt");
       return { sync };
     }
@@ -218,6 +224,14 @@ async function claim(pool: Pool, mute: MuteCache, priorityOnly: boolean, idleMin
   });
 }
 
+function contextualNote(note: HandoffNote, text: string, context?: Context) {
+  const number = /[#＃]\s*([1-9]\d{0,9})\b/.exec(text)?.[1] ?? note.relatedOrderNumber;
+  const verified = context?.verifiedOrder;
+  if (verified && (!number || verified.number === number)) return { ...note, relatedOrderNumber: verified.number, eligibility: verified.eligibility };
+  if (number) return { ...note, relatedOrderNumber: number, eligibility: "Order ownership and eligibility were not verified." };
+  return note;
+}
+
 const orderStatuses: Record<string, string> = {
   pending: "Pending", completed: "Completed", canceled: "Canceled", archived: "Archived", draft: "Draft",
   requires_action: "Requires action",
@@ -233,7 +247,7 @@ function replyText(result: OrderSummary) {
   return `Order #${result.orderNumber} status: ${status}.${logistics ? ` Fulfillment status: ${logistics}.` : ""}`;
 }
 
-async function finish(pool: Pool, task: Claimed, intent: Intent | null, missThreshold: number) {
+async function finish(pool: Pool, task: Claimed, intent: Intent | null, missThreshold: number, agentResult?: AgentResult) {
   return transaction(pool, async (client) => {
     await lockConversation(client, task.conversation_key);
     const { rowCount } = await client.query(
@@ -244,6 +258,37 @@ async function finish(pool: Pool, task: Claimed, intent: Intent | null, missThre
     const state = await readConversation(client, task.conversation_key);
     if (state.muted || state.version !== task.version) {
       await processed(client, task.id, "stale_ai_reply");
+      return false;
+    }
+    if (agentResult?.type === "handoff") {
+      await openHandoff(client, task, agentResult.reason, contextualNote(agentResult.note, task.normalized_payload.text, task.context));
+      await processed(client, task.id, agentResult.reason);
+      return true;
+    }
+    if (agentResult?.type === "reply") {
+      if (agentResult.verificationFailed && await recordOrderMiss(client, task.conversation_key) >= missThreshold) {
+        const reason = "order_verification_failed";
+        await openHandoff(client, task, reason, { ...handoffNote(reason), relatedOrderNumber: agentResult.pendingOrder ?? undefined });
+        await processed(client, task.id, reason);
+        return true;
+      }
+      if (agentResult.verifiedOrder) await resetOrderMisses(client, task.conversation_key);
+      const { productHandle, pendingOrder, verifiedOrder, confirmation } = agentResult;
+      if (productHandle || pendingOrder !== undefined || verifiedOrder) {
+        await client.query(
+          `UPDATE wa_conversations SET ai_context = $2, ai_context_until = clock_timestamp() + interval '15 minutes' WHERE conversation_key = $1`,
+          [task.conversation_key, { ...task.context, version: task.version, productHandle: productHandle ?? task.context?.productHandle,
+            pendingOrder: pendingOrder === undefined ? task.context?.pendingOrder : pendingOrder, verifiedOrder: verifiedOrder ?? task.context?.verifiedOrder }],
+        );
+      }
+      const { provider, accountId, senderE164 } = task.normalized_payload;
+      if (confirmation && provider === "telegram_bot" && senderE164 && isValidChannelRecipient(provider, senderE164)) {
+        await enqueueConversationText(client, {
+          kind: "telegram_order_confirmation", businessKey: `telegram_order_confirmation:${accountId}:${confirmation.key}`,
+          conversationKey: task.conversation_key, provider, accountId, recipientE164: senderE164, text: confirmation.text,
+        });
+      }
+      await queueAiReply(client, task, task.version, agentResult.text, agentResult.reason);
       return false;
     }
     const { rows: [lookup] } = await client.query<{ result: Lookup | null; order_number: string | null }>(
@@ -271,14 +316,16 @@ async function finish(pool: Pool, task: Claimed, intent: Intent | null, missThre
     }
     const reason = result?.status === "error" ? "order_lookup_error" : !intent ? "ai_unavailable"
       : intent === "handoff" ? "ai_handoff" : result?.status === "unavailable" ? "order_unavailable" : "ai_invalid_result";
-    await openHandoff(client, task, reason);
+    const note = reason === "order_unavailable" ? handoffNote("order_verification_failed") : handoffNote(reason);
+    if (lookup?.order_number) note.relatedOrderNumber = lookup.order_number;
+    await openHandoff(client, task, reason, contextualNote(note, event.text, task.context));
     await processed(client, task.id, reason);
     return true;
   });
 }
 
 export function createInbound(pool: Pool, mute: MuteCache, lookupOrder: LookupOrder, classifier?: Classifier, {
-  orderMissThreshold = defaultOrderMissThreshold, handoffIdleMinutes = defaultHandoffIdleMinutes, activation, activationEnvelope,
+  orderMissThreshold = defaultOrderMissThreshold, handoffIdleMinutes = defaultHandoffIdleMinutes, activation, activationEnvelope, agent,
 }: InboundSettings = {}) {
   async function runOnce(priorityOnly = false) {
     const claimResult = await claim(pool, mute, priorityOnly, handoffIdleMinutes, activation, activationEnvelope);
@@ -287,8 +334,23 @@ export function createInbound(pool: Pool, mute: MuteCache, lookupOrder: LookupOr
     if (claimResult.confirmOrderId && activation) await activation.enqueueConfirmation(claimResult.confirmOrderId).catch(() => undefined);
     const task = claimResult.task;
     if (!task) return true;
+    const payload = task.normalized_payload;
+    let agentResult: AgentResult | undefined;
+    if (agent && payload.senderE164 && isValidChannelRecipient(payload.provider, payload.senderE164)) {
+      // 使用可信入站事件的稳定标识，跨进程重试复用同一个副作用请求。
+      const requestId = tokenHash(JSON.stringify([payload.provider, payload.accountId, payload.messageId, payload.senderE164]));
+      agentResult = await agent({ provider: payload.provider, accountId: payload.accountId, address: payload.senderE164,
+        text: payload.text, requestId, productHandle: task.context?.productHandle, pendingOrder: task.context?.pendingOrder ?? undefined,
+        activationToken: payload.activationEnvelope ? activationEnvelope?.open(payload) ?? undefined : undefined,
+        verification: payload.verificationEnvelope ? activationEnvelope?.open(payload, payload.verificationEnvelope) ?? undefined : undefined,
+      });
+    }
     let intent: Intent | null | undefined;
-    if (task.orderNumber) {
+    if (agentResult && agentResult.type !== "pass") {
+      const opened = await finish(pool, task, null, orderMissThreshold, agentResult);
+      if (opened) await mute.sync(task.conversation_key).catch(() => undefined);
+      return true;
+    } else if (task.orderNumber) {
       await lookup(task.token, { orderNumber: task.orderNumber });
       intent = "lookup_order";
     } else {

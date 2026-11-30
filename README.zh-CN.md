@@ -22,7 +22,8 @@
 | 商城 | 将商城域名代理到本机端口 `3000`，设置 `HL_LOCAL_HTTP=false`，按实际 HTTPS 来源调整 `STORE_CORS`、`ADMIN_CORS` 和 `AUTH_CORS`。反向代理应覆盖转发协议和主机头。 |
 | Stripe | 仅在启用 Stripe 时对外代理 `/hooks/payment/stripe_stripe` 到本机端口 `9000`。 |
 | Meta | 仅在启用 Meta 时对外代理 `/webhooks/whatsapp/meta` 到本机端口 `9010`，保留原始请求体。 |
-| 管理及基础设施 | HL 后台、WhatsApp 客服台、Evolution 回调、n8n、PostgreSQL 和 Redis 通过本机、私网或受控访问入口连接。 |
+| Telegram（可选） | 仅在启用可选 Telegram 通道时对外代理 `POST /webhooks/telegram` 到本机端口 `9013`；未启用时无需暴露。 |
+| 管理及基础设施 | HL 后台、HL 客服台、Evolution 回调、n8n、PostgreSQL 和 Redis 通过本机、私网或受控访问入口连接。 |
 
 从 `.env.example` 派生服务器专用配置，使用服务器环境或密钥管理服务注入生产凭据。先用 Stripe 沙盒和授权测试号码核对结账、回调、对账及通知。默认启动脚本会运行演示种子，正式销售前根据实际商品、配送和生产支付配置调整种子及部署流程。
 
@@ -116,6 +117,51 @@ WHERE display_id = 1 AND deleted_at IS NULL;
 
 [FPX](https://docs.stripe.com/payments/fpx) · [GrabPay](https://docs.stripe.com/payments/grabpay) · [Stripe 支付对账与异常处理方案](docs/Stripe支付对账与异常处理方案.md)
 
+## 可选扩展：Telegram 全渠道 AI 客服（Optional Telegram Support）
+
+> **默认关闭（可选项）**：`TELEGRAM_BOT_TOKEN` 与 `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` 默认留空。留空时系统**自动静默关闭 Telegram**（启动日志输出 `Telegram channel: disabled`、不监听 Telegram 路由、商城不渲染右下角客服图标、结账与订单确认页不显示 Telegram 选项、客服台隐藏通道下拉筛选框，残留 `TELEGRAM_WEBHOOK_SECRET` 亦不报错），系统保持纯粹的 **「电商 + WhatsApp」** 模式。
+
+针对 Meta WhatsApp Cloud API 测试号最多 5 个白名单收件号码的限制，项目提供可选的免白名单 Telegram Bot 通道，与 Meta Cloud API、Evolution API 共用同一套 PostgreSQL 入站去重、会话版本锁、AI + 本地混合 RAG 编排、可靠发送队列与 `HL Support Console` 客服后台。
+
+```mermaid
+flowchart LR
+    WA[Meta Cloud / Evolution] --> In[认证入站与去重]
+    TG["Telegram 私聊（可选）"] -.-> In
+    In --> Core[会话状态与 AI 编排]
+    Core --> Knowledge[本地英文知识库 RAG]
+    Core --> HL[HL 实时商品、预填购车与安全查单]
+    Core --> Console[HL Support Console]
+    Core --> Queue[可靠发送队列]
+    Console --> Queue
+    Queue --> WA
+    Queue -.-> TG
+```
+
+| 环境变量 | 运行时取值与可选行为 |
+| --- | --- |
+| `TELEGRAM_BOT_TOKEN` | 可选 Telegram Bot API 凭据（兼容 `WA_TELEGRAM_BOT_TOKEN`）。留空即静默关闭 Telegram 监听器与激活签发接口；`WA_PROVIDER` 继续控制 WhatsApp 活跃通道（`meta_cloud` 或 `evolution`）。 |
+| `TELEGRAM_WEBHOOK_SECRET` | 注册 Webhook 时的 `secret_token`（兼容 `WA_TELEGRAM_WEBHOOK_SECRET`），监听器以常量时间比对请求头 `X-Telegram-Bot-Api-Secret-Token`。 |
+| `WA_TELEGRAM_WEBHOOK_HOST`、`WA_TELEGRAM_WEBHOOK_PORT` | 原生进程默认 `127.0.0.1:9013`；Compose 容器内监听 `0.0.0.0:9013`，宿主机仍仅绑定本机回环。 |
+| `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` | 可选商城 Bot 用户名（省略 `@`，兼容 `TG_BOT_USERNAME`），由商城服务端在运行时读取。留空或后端未配置 Token 时，自动隐藏右下角悬浮入口与订单确认页 Telegram 绑定选项。 |
+| `TG_WIDGET_SUBTEXT` | 可选悬浮客服按钮下方单行说明（最多 36 字符，默认留空不渲染）。修改后重建容器即可生效，无需重新构建镜像。 |
+| `HL_STOREFRONT_URL` | 客户浏览器可访问的商城来源（默认 `http://localhost:3000`），用于拼装一次性安全预填购物袋认领链接。 |
+| `GEMINI_API_KEY` | 可选 Google Gemini API 密钥（兼容 `AI_API_KEY` / `AI_BASE_URL`）。配置后默认启用 `gemini-3.5-flash-lite` 与 `gemini-embedding-2` 进行知识库向量检索、片段重排与受控自然语言润色；留空时 100% 使用本地确定性引擎 + BM25 离线运行。 |
+| `GEMINI_MODEL`、`GEMINI_EMBEDDING_MODEL` | 可选模型覆盖项（兼容 `AI_MODEL`、`AI_EMBEDDING_MODEL`）。外部请求超时或失败时自动无感降级回本地检索，不阻塞回复。 |
+
+启用流程：通过 `@BotFather` 创建机器人并填入上述变量，将公网 HTTPS `POST /webhooks/telegram` 转发至本机 `9013` 端口，调用 Telegram `setWebhook` 绑定相同 `secret_token` 与 `allowed_updates: ["message"]`。停用时只需清空 `TELEGRAM_BOT_TOKEN` 与 `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` 并重建服务即可（历史 Telegram 接管记录在客服台仍可查阅、备注与关闭，尝试人工回复会安全返回 `409 Telegram channel is currently disabled` 且不写入发送队列）。
+
+1. **商城悬浮入口与双通道确认页**：启用后商城右下角展示英文导览卡片、内联 SVG 二维码与上下文深链（`storefront`、`prod_<handle>`、`ord_<orderNumber>`）；勾选订单通知完成结账后，确认页同时提供 **WhatsApp** 与 **Telegram** 双按钮及桌面二维码供客户自选绑定（未勾选通知时不显示任何绑定卡片）。
+2. **导购、RAG 与一次性购车认领**：内置全马运费时效、退换退款政策及 12 款在售商品风味冲泡英文知识库（`whatsapp/knowledge/*.md`）；实时查询 HL 价格与库存（缺货推荐同类现货），支持中/英/马来文数量词（如 `buy two ipoh white coffee`）生成 30 分钟有效的一次性 `/cart/claim?token=...` 认领链接，兑换加密 `HttpOnly` `sf_cart` 会话而不暴露内部 `cart_id`。
+3. **三级防越权查单与评测套件**：支持公开只读演示单 `#DEMO101`、已激活会话直查、以及未绑定会话凭下单邮箱/完整手机号/手机号后 4 位核验（连续失败达 `WA_ORDER_MISS_THRESHOLD` 自动转人工并生成结构化英文 Internal Note）。运行下方评测命令可验证售前导购、RAG 忠实度、多语言边界、防越权查单与防 Prompt Injection 护栏（38/38 通过）：
+
+```powershell
+npm --prefix whatsapp run eval:ai
+npm --prefix whatsapp run eval:ai -- --mock-model
+npm --prefix whatsapp run eval:ai -- --external
+```
+
+[本地评测报告](docs/ai-eval-report.md) · [模拟模型评测报告](docs/ai-eval-report-mock-model.md)
+
 ## 可选扩展：广告归因（Ads & Attribution）
 
 广告归因默认关闭，广告服务故障与商城隔离。需要启用时，使用本仓的 `wa-commerce-ads/` 目录。将 `STOREFRONT_ORIGIN` 设为商城的 HTTPS 来源，并生成独立的 Webhook 共享密钥。 [广告扩展说明（English）](wa-commerce-ads/README.md) · [广告扩展验收](wa-commerce-ads/docs/validation.zh-CN.md)
@@ -168,6 +214,7 @@ WHERE display_id = 1 AND deleted_at IS NULL;
 | 支付会话 | `POST /api/checkout/payment-session` | 带 `X-Cart-Secret` 绑定配送方式、确保支付集合并创建 `pp_system_default` 或 `pp_stripe_stripe` 会话（Stripe 模式仅返回单次 `clientSecret`） |
 | 完成订单 | `POST /api/checkout/complete` | 带 `X-Cart-Secret` 调 `POST /store/carts/:id/complete`，首次成单收口锁定 `wa_browser_secret_hash` 并通过响应头 `x-wa-activation-secret` 轮换为 `sf_wa_act` Cookie、清除 `sf_cart` |
 | 号码激活 | `GET/POST /api/order/wa-activation`、`POST /api/order/wa-activation/confirm` | 持 `sf_wa_act` 附带 `X-Order-Activation-Secret` 转发至 `/store/carts/:id/wa-activation*` |
+| 可选 Telegram 配置、激活与认领 | `GET /api/support-config`、`POST /api/order/telegram-activation`、`POST /api/cart/claim` | 运行时下发可选客服入口配置（未启用 Telegram 时返回空用户名）；持 `sf_wa_act` 签发 `/store/carts/:id/telegram-activation` 绑定令牌；凭一次性 `token` 调内网 `/internal/commerce/ai/cart-claims` 兑换 `sf_cart` Cookie |
 
 手机号可用马来西亚本地写法或带 `+` 的国际格式，后端保存 E.164 `checkout_phone_e164` 和 JSON 布尔值 `whatsapp_opt_in` 到订单元数据。后端在完成购物车时校验与购物车绑定的签名及手机号，确保字段由结账接口产生。账单地址沿用配送地址。
 

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 type Activation = {
-  state: "none" | "not_eligible" | "pending" | "expired" | "mismatch_pending" | "verified";
+  state: "none" | "disabled" | "not_eligible" | "pending" | "expired" | "mismatch_pending" | "verified";
   code?: string;
   waLink?: string;
   qrDataUrl?: string | null;
@@ -129,7 +129,7 @@ export default function WhatsAppActivation() {
       </div>
     );
   }
-  if (!activation || activation.state === "none" || activation.state === "not_eligible") return null;
+  if (!activation || activation.state === "none" || activation.state === "disabled" || activation.state === "not_eligible") return null;
   return (
     <div className="wa-activation">
       {activation.state === "pending" && activation.waLink && (

@@ -9,6 +9,7 @@ import {
   loadOwnedCartByPaymentCollection,
   lockOrderBrowserActivationSecret,
   ORDER_ACTIVATION_SECRET_HEADER,
+  ORDER_UPDATES_OPT_IN_RESPONSE_HEADER,
   sanitizeCartQueryOnRequest,
   sanitizeCartResponseBody,
   stripPaymentSessionDataFromCollection,
@@ -18,6 +19,7 @@ import {
 } from "../lib/cart-ownership"
 import { paymentConfig, STRIPE_PROVIDER } from "../lib/payment-config"
 import { inspectCartStripePayments, sanitizeErrorMessage } from "../lib/stripe-reconciliation"
+import { isActivationEligible } from "../lib/wa-activation"
 
 function decodeSegment(raw: string | undefined): string {
   if (!raw) return ""
@@ -102,7 +104,7 @@ export default defineMiddlewares({
       const cartId = decodeSegment(match?.[1] ?? req.params?.id)
       const subpath = (match?.[2] || "").replace(/\/+$/, "")
       // 号码激活路由使用独立的 X-Order-Activation-Secret 校验。
-      if (subpath === "wa-activation" || subpath.startsWith("wa-activation/")) {
+      if (subpath === "telegram-activation" || subpath === "wa-activation" || subpath.startsWith("wa-activation/")) {
         next()
         return
       }
@@ -162,6 +164,7 @@ export default defineMiddlewares({
                 req.headers?.[ORDER_ACTIVATION_SECRET_HEADER],
               )
                 .then((issuedSecret) => {
+                  res.setHeader?.(ORDER_UPDATES_OPT_IN_RESPONSE_HEADER, String(isActivationEligible(cartId, owned.metadata)))
                   if (issuedSecret) {
                     res.setHeader?.(WA_ACTIVATION_SECRET_RESPONSE_HEADER, issuedSecret)
                   }

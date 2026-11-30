@@ -22,7 +22,8 @@ Deploy from a pinned commit of this repository. Docker Compose binds application
 | Storefront | Proxy the storefront domain to local port `3000`, set `HL_LOCAL_HTTP=false`, and update `STORE_CORS`, `ADMIN_CORS`, and `AUTH_CORS` to match the real HTTPS origins. The reverse proxy should overwrite forwarded protocol and host headers. |
 | Stripe | Expose `/hooks/payment/stripe_stripe` to local port `9000` only when Stripe is enabled. |
 | Meta | Expose `/webhooks/whatsapp/meta` to local port `9010` only when Meta is enabled, preserving the raw request body bytes. |
-| Admin & Infrastructure | Access HL Admin, the WhatsApp Support Console, Evolution webhooks, n8n, PostgreSQL, and Redis over localhost, a private network, or access-controlled entrypoints. |
+| Telegram (Optional) | Expose `POST /webhooks/telegram` to local port `9013` only when the optional Telegram channel is enabled; leave unexposed when disabled. |
+| Admin & Infrastructure | Access HL Admin, the HL Support Console, Evolution webhooks, n8n, PostgreSQL, and Redis over localhost, a private network, or access-controlled entrypoints. |
 
 Derive server-specific configuration from `.env.example` and inject production secrets through the server environment or a secret manager. Verify checkout, webhooks, reconciliation, and notifications first with a Stripe sandbox and authorized test numbers. The default startup script runs the demo seed; adjust the seed data and deployment workflow for real products, shipping, and live payments before taking real orders.
 
@@ -116,6 +117,51 @@ The default `CHECKOUT_PAYMENT_MODE=demo` is intended for local demos and P0 regr
 
 [FPX](https://docs.stripe.com/payments/fpx) · [GrabPay](https://docs.stripe.com/payments/grabpay) · [Stripe Payment Reconciliation & Exception Handling](docs/en/stripe-payment-reconciliation.md)
 
+## Optional Add-on: Telegram Omnichannel AI Support
+
+> **Disabled by default (Optional)**: `TELEGRAM_BOT_TOKEN` and `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` are left blank by default. When blank, the system **automatically and silently disables Telegram** (logs `Telegram channel: disabled` on startup, skips the Telegram webhook listener, hides the storefront floating widget, omits Telegram from checkout and the order confirmation page, hides the support console channel selector, and ignores any leftover `TELEGRAM_WEBHOOK_SECRET`), running purely in **Commerce + WhatsApp** mode.
+
+Because Meta WhatsApp Cloud API test numbers limit recipient allowlists to 5 numbers, this optional add-on provides a zero-allowlist Telegram Bot channel plugged into the exact same PostgreSQL inbound deduplication, conversation-version locking, AI + local hybrid RAG engine, durable delivery queue, and `HL Support Console` used by Meta Cloud API and Evolution API.
+
+```mermaid
+flowchart LR
+    WA[Meta Cloud / Evolution] --> In[Authenticated Inbound & Dedup]
+    TG["Telegram Bot (Optional)"] -.-> In
+    In --> Core[Conversation State & AI Orchestrator]
+    Core --> Knowledge[Local English RAG Knowledge Base]
+    Core --> HL[HL Live Catalog, Cart Claim & Secure Lookup]
+    Core --> Console[HL Support Console]
+    Core --> Queue[Durable Delivery Queue]
+    Console --> Queue
+    Queue --> WA
+    Queue -.-> TG
+```
+
+| Environment variable | Runtime value & optional behavior |
+| --- | --- |
+| `TELEGRAM_BOT_TOKEN` | Optional Telegram Bot API token (legacy alias `WA_TELEGRAM_BOT_TOKEN`). Leave blank to silently disable the Telegram listener and activation endpoint; `WA_PROVIDER` continues selecting the active WhatsApp channel (`meta_cloud` or `evolution`). |
+| `TELEGRAM_WEBHOOK_SECRET` | `secret_token` registered with Telegram `setWebhook` (legacy alias `WA_TELEGRAM_WEBHOOK_SECRET`), verified in constant time against `X-Telegram-Bot-Api-Secret-Token`. |
+| `WA_TELEGRAM_WEBHOOK_HOST`, `WA_TELEGRAM_WEBHOOK_PORT` | Defaults to `127.0.0.1:9013` natively; inside Compose binds `0.0.0.0:9013` while publishing only to host loopback. |
+| `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` | Optional bot username without `@` (legacy alias `TG_BOT_USERNAME`), read at runtime by the storefront. Leaving it blank or omitting the backend token hides both the floating widget and the confirmation-page Telegram option. |
+| `TG_WIDGET_SUBTEXT` | Optional single-line micro-label (max 36 chars) below the floating button; blank by default. Recreate the container to apply changes without rebuilding the image. |
+| `HL_STOREFRONT_URL` | Browser-reachable storefront origin (default `http://localhost:3000`) used to build single-use prefilled shopping bag claim links. |
+| `GEMINI_API_KEY` | Optional Google Gemini API key (compatible with `AI_API_KEY` / `AI_BASE_URL`). When set, defaults to `gemini-3.5-flash-lite` and `gemini-embedding-2` for hybrid RAG embeddings, reranking, and grounded reply composition; leave blank for 100% offline deterministic + BM25 execution. |
+| `GEMINI_MODEL`, `GEMINI_EMBEDDING_MODEL` | Optional model overrides (compatible with `AI_MODEL`, `AI_EMBEDDING_MODEL`). External AI timeouts or errors degrade seamlessly to local retrieval. |
+
+To enable, create a bot via `@BotFather`, populate the variables above, proxy public HTTPS `POST /webhooks/telegram` to local port `9013`, and call Telegram `setWebhook` with the matching `secret_token` and `allowed_updates: ["message"]`. To unplug Telegram at any time, clear `TELEGRAM_BOT_TOKEN` and `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` and recreate the services (historical Telegram handoffs remain viewable, annotatable, and closable in the console, while `Send reply` safely returns `409 Telegram channel is currently disabled` without enqueueing dead jobs).
+
+1. **Floating Concierge & Dual-Channel Confirmation**: When enabled, the storefront displays an English concierge card with an inline SVG QR code and context-aware deep links (`storefront`, `prod_<handle>`, `ord_<orderNumber>`). When notifications are opted in at checkout, the confirmation page offers both **WhatsApp** and **Telegram** buttons and desktop QR codes so buyers can choose their preferred app (omitted entirely when notifications are not opted in).
+2. **Pre-Sales, Local RAG & Single-Use Cart Claim**: Includes an English Markdown knowledge base (`whatsapp/knowledge/*.md`) covering Malaysian shipping, returns/refunds, and brewing guides for all 12 products; queries live HL prices and stock (recommending in-stock category alternatives when out of stock), recognizes English/Chinese/Malay quantity words (e.g., `buy two ipoh white coffee`), and issues 30-minute single-use `/cart/claim?token=...` links that mint an encrypted `HttpOnly` `sf_cart` cookie without exposing raw `cart_id`.
+3. **Three-Tier Secure Order Lookup & AI Eval Suite**: Supports the read-only public sample order `#DEMO101`, direct lookup on bound chats, and unbound verification via checkout email, full phone number, or last 4 digits (auto-escalating with a structured English Internal Note after `WA_ORDER_MISS_THRESHOLD` misses). Run the evaluation suite below to verify pre-sales, RAG grounding, multilingual boundaries, order authorization, and Prompt Injection guardrails (38/38 passing):
+
+```powershell
+npm --prefix whatsapp run eval:ai
+npm --prefix whatsapp run eval:ai -- --mock-model
+npm --prefix whatsapp run eval:ai -- --external
+```
+
+[Local Eval Report (中文)](docs/ai-eval-report.md) · [Mock-Model Eval Report (中文)](docs/ai-eval-report-mock-model.md)
+
 ## Optional Add-on: Ads & Attribution
 
 Advertising attribution is disabled by default, and ads service failures are isolated from the storefront. To enable it, deploy the `wa-commerce-ads/` directory in this repository, set `STOREFRONT_ORIGIN` to the storefront's HTTPS origin, and generate an independent shared webhook secret. [Ads Add-on Guide](wa-commerce-ads/README.md)
@@ -168,6 +214,7 @@ Browsers only call same-origin, ID-less semantic routes on Next.js (`/api/*`) an
 | Payment Session | `POST /api/checkout/payment-session` | Sends `X-Cart-Secret` to attach the shipping method, ensure a payment collection, and create a `pp_system_default` or `pp_stripe_stripe` session (Stripe mode returns a single-use `clientSecret`) |
 | Complete Order | `POST /api/checkout/complete` | Sends `X-Cart-Secret` to `POST /store/carts/:id/complete`; initial completion locks `wa_browser_secret_hash`, rotates `x-wa-activation-secret` into the `sf_wa_act` cookie, and clears `sf_cart` |
 | Number Activation | `GET/POST /api/order/wa-activation`, `POST /api/order/wa-activation/confirm` | Uses `sf_wa_act` with `X-Order-Activation-Secret` to proxy `/store/carts/:id/wa-activation*` |
+| Optional Telegram Config, Activation & Cart Claim | `GET /api/support-config`, `POST /api/order/telegram-activation`, `POST /api/cart/claim` | Serves runtime widget settings (blank when Telegram is disabled); uses `sf_wa_act` to issue `/store/carts/:id/telegram-activation` tokens; exchanges single-use `token` via `/internal/commerce/ai/cart-claims` into an encrypted `sf_cart` cookie |
 
 Phone numbers accept Malaysian local formats or international `+` formats; the backend persists E.164 `checkout_phone_e164` and JSON boolean `whatsapp_opt_in` in order metadata. On cart completion, the backend validates the cart-bound signature and phone number to guarantee the fields originated from the checkout endpoint. Billing address reuses the shipping address.
 

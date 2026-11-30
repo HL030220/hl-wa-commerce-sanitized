@@ -670,10 +670,19 @@ button.link:hover:not(:disabled) {
 .receipt span {
   color: var(--muted);
 }
-.wa-activation {
+.order-updates {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
   border-top: 1px solid var(--line);
   margin: 20px 0 8px;
   padding-top: 20px;
+}
+.order-updates:empty {
+  display: none;
+}
+.wa-activation h2 {
+  font-size: 18px;
 }
 .wa-open {
   display: inline-flex;
@@ -699,6 +708,9 @@ button.link:hover:not(:disabled) {
   margin-top: 12px;
 }
 @media (min-width: 768px) {
+  .order-updates:has(> :nth-child(2)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .wa-qr {
     display: block;
     margin-top: 12px;
@@ -852,3 +864,14 @@ footer .shop-links {
   }
 }
 
+
+.tg-widget { position: fixed; right: 20px; bottom: 20px; z-index: 50; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+.tg-launch { width: 54px; height: 54px; padding: 0; border: 0; border-radius: 50%; background: #174b2c; color: white; box-shadow: 0 4px 18px #0003; cursor: pointer; display: grid; place-items: center; }
+.tg-launch svg { width: 27px; height: 27px; }
+.tg-subtext { display: block; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 12px; padding: 3px 8px; background: #fffdf7; color: #174b2c; box-shadow: 0 2px 8px #0002; font-size: 10px; }
+.tg-panel { position: relative; width: min(310px, calc(100vw - 32px)); max-height: min(490px, calc(100dvh - 115px)); overflow-y: auto; padding: 22px; border: 1px solid #dce5dc; border-radius: 16px; background: #fffdf7; color: #173c29; box-shadow: 0 10px 35px #0002; }
+.tg-panel h2 { margin: 0 24px 4px 0; font-size: 19px; }.tg-panel p { font-size: 14px; line-height: 1.5; }.tg-panel .tg-tagline { margin: 0; font-size: 12px; }
+.tg-close { position: absolute; right: 12px; top: 8px; background: none; border: 0; font-size: 24px; cursor: pointer; color: #174b2c; }
+.tg-qr { display: block; width: 120px; height: 120px; margin: 12px auto; }.tg-link { display: block; padding: 10px; border-radius: 8px; background: #174b2c; color: white; text-align: center; text-decoration: none; }
+.claim-page { max-width: 620px; margin: 80px auto; padding: 0 20px; }.claim-page .card { padding: 28px; }
+@media (max-width: 600px) { .tg-widget { right: 12px; bottom: 82px; }.tg-launch { width: 48px; height: 48px; } }
